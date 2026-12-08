@@ -4,7 +4,7 @@ import { ChevronRight } from 'lucide-react';
 import { useCurrentUser } from '../contexts/AuthContext';
 import { apiFetch } from '../utils/api';
 
-const names: Record<string, string> = { clients: 'Клиенты', nodes: 'Узлы', protocols: 'Протоколы', dns: 'DNS', routing: 'Маршрутизация', warp: 'WARP', bypass: 'Обход БС', diagnostics: 'Диагностика', history: 'История нод', events: 'Журнал событий', settings: 'Настройки', account: 'Моя учётная запись', help: 'Wiki', wiki: 'Wiki', users: 'Субадминистраторы', telegram: 'Telegram-бот', placeholder: 'Сайт-заглушка', backups: 'Резервные копии', update: 'Обновление панели' };
+const names: Record<string, string> = { 'private-networks': 'Приватные сети', clients: 'Клиенты', nodes: 'Узлы', protocols: 'Протоколы', dns: 'DNS', routing: 'Маршрутизация', warp: 'WARP', bypass: 'Обход БС', diagnostics: 'Диагностика', history: 'История нод', events: 'Журнал событий', settings: 'Настройки', account: 'Моя учётная запись', help: 'Wiki', wiki: 'Wiki', users: 'Субадминистраторы', telegram: 'Telegram-бот', placeholder: 'Сайт-заглушка', backups: 'Резервные копии', update: 'Обновление панели' };
 export default function Topbar() {
   const user = useCurrentUser();
   const { pathname } = useLocation();

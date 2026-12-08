@@ -1,0 +1,270 @@
+"""Управление приватной сетью доступно только владельцу панели."""
+import asyncio
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import secrets
+import hashlib
+import sqlite3
+import time
+import ipaddress
+from typing import Literal
+
+from fastapi import APIRouter,Depends,HTTPException,Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel,ConfigDict,Field,field_validator
+from sqlalchemy import select
+from app.api.auth import require_admin
+from app.db.database import get_db
+from app.models.client import Client,ClientProfile
+from app.models.setting import Setting
+from app.services.client_limits import access_allowed
+from app.services.client_service import ClientService
+from app.services.crypto import decrypt_secret
+from app.services.events import log_event
+from app.services.profiles import enabled_profile_kinds
+from app.services.subscription_routes import expand_profiles,profile_email
+
+STATE=Path('/var/lib/md-next-private-access')
+lock=asyncio.Lock()
+async def owner(user=Depends(require_admin)):
+    if user.username!='admin':raise HTTPException(403,'Доступно только владельцу панели')
+    return user
+router=APIRouter(prefix='/api/v1/private-networks',tags=['Приватные сети'],dependencies=[Depends(owner)])
+
+FEATURE_KEY='private_networks.enabled'
+async def require_feature(db=Depends(get_db)):
+    row=await db.get(Setting,FEATURE_KEY)
+    if row is None or row.value!='true':raise HTTPException(409,'Приватные сети выключены. Включите модуль в настройках панели')
+
+class FeatureUpdate(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    enabled:bool
+
+@router.get('/feature')
+async def feature_status(db=Depends(get_db)):
+    row=await db.get(Setting,FEATURE_KEY)
+    return {'enabled':bool(row and row.value=='true'),'configured':(STATE/'access.json').exists(),'compatibility':'Агент протестирован только на Synology/XPEnology (DSM 7.2.2, x86-64)'}
+
+@router.put('/feature')
+async def feature_update(body:FeatureUpdate,db=Depends(get_db)):
+    async with lock:
+        row=await db.get(Setting,FEATURE_KEY);old=row.value if row else None
+        if row:row.value='true' if body.enabled else 'false'
+        else:db.add(Setting(key=FEATURE_KEY,value='true' if body.enabled else 'false'))
+        before=read_policy() if (STATE/'access.json').exists() else None
+        if before:
+            proposed=json.loads(json.dumps(before));proposed['enabled']=body.enabled;proposed['revision']+=1;write_policy(proposed)
+        await db.commit()
+        try:
+            if before:
+                ok,_=await ClientService.sync_xray_clients(db)
+                if not ok:raise RuntimeError('sync failed')
+        except Exception:
+            row=await db.get(Setting,FEATURE_KEY);row.value=old or 'false';await db.commit()
+            if before:before['revision']=proposed['revision']+1;write_policy(before)
+            await ClientService.restore_committed_configs(db)
+            raise HTTPException(503,'Не удалось переключить модуль. Предыдущее состояние восстановлено') from None
+        log_event('info','settings','Приватные сети включены' if body.enabled else 'Приватные сети выключены',{})
+        return await feature_status(db)
+def read_policy():
+    try:return json.loads((STATE/'access.json').read_text('utf-8'))
+    except FileNotFoundError:raise HTTPException(409,'Приватная сеть ещё не настроена') from None
+def read_management():
+    try:return json.loads((STATE/'management.json').read_text('utf-8'))
+    except FileNotFoundError:return {}
+
+def approved_targets(policy):
+    try:
+        with closing(sqlite3.connect('file:'+policy['agent_registry']+'?mode=ro',uri=True,timeout=1)) as db:
+            row=db.execute('SELECT approved_targets FROM agents WHERE id=?',(policy['agent_id'],)).fetchone()
+            return {(t['address'],t['port']) for t in json.loads(row[0])} if row else set()
+    except (sqlite3.Error,ValueError,TypeError,KeyError):return set()
+def write_policy(value):
+    path=STATE/'access.json';temporary=STATE/('.access-'+secrets.token_hex(8))
+    try:
+        fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o640)
+        if hasattr(os,'fchmod'):os.fchmod(fd,0o640)
+        with os.fdopen(fd,'w',encoding='utf-8') as stream:json.dump(value,stream);stream.flush();os.fsync(stream.fileno())
+        temporary.replace(path)
+    finally:temporary.unlink(missing_ok=True)
+
+
+@router.get('')
+async def overview(response:Response,db=Depends(get_db)):
+    response.headers['Cache-Control']='no-store'
+    feature=await feature_status(db)
+    if not feature['enabled']:return {'enabled':False,'available':False,'resources':[],'clients':[],'agent':None,'revision':0}
+    if not (STATE/'access.json').exists():return {'available':False,'resources':[],'clients':[],'agent':None,'revision':0}
+    policy=read_policy();metadata=read_management()
+    clients=list((await db.execute(select(Client).order_by(Client.name,Client.id))).scalars())
+    profiles=list((await db.execute(select(ClientProfile))).scalars());kinds=await enabled_profile_kinds(db)
+    eligible={p.client_id for p in profiles if p.kind in kinds and p.kind.startswith('vless_') and p.is_enabled and p.uuid}
+    status=None
+    try:
+        with closing(sqlite3.connect('file:'+policy['agent_registry']+'?mode=ro',uri=True,timeout=1)) as registry:
+            registry.row_factory=sqlite3.Row
+            row=registry.execute('SELECT name,revoked,version,last_seen FROM agents WHERE id=?',(policy['agent_id'],)).fetchone()
+            if row:status=dict(row)
+    except sqlite3.Error:pass
+    approved=approved_targets(policy)
+    return {'enabled':True,'available':True,'revision':policy['revision'],
+        'agent':{'name':status['name'] if status else 'Домашний агент','online':bool(status and not status['revoked'] and status['last_seen'] and time.time()-status['last_seen']<30),
+                 'last_seen':status['last_seen'] if status else None,'version':status['version'] if status else None,
+                 'ui_url':metadata.get('ui_url'),'expires_at':metadata.get('expires_at'),'recovery_available':bool(metadata.get('bundle_encrypted'))},
+        'resources':[{'id':r['id'],'name':r.get('name') or 'Локальный ресурс','domain':r['domain'],'address':r['virtual_ip'],
+                      'port':r['public_port'],'scheme':r.get('scheme','http'),'local_address':r.get('local_address'),
+                      'local_port':r.get('local_port'),'pending_approval':bool(r.get('local_address') and (r['local_address'],r['local_port']) not in approved),
+                      'enabled':bool(r['enabled']),'client_ids':r['client_ids']} for r in policy['resources']],
+        'clients':[{'id':c.id,'name':c.name,'eligible':c.id in eligible and access_allowed(c)} for c in clients]}
+
+
+class AccessUpdate(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    revision:int=Field(ge=1)
+    enabled:bool
+    client_ids:list[int]=Field(max_length=10000)
+
+
+class DeviceCreate(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    revision:int=Field(ge=1)
+    name:str=Field(min_length=1,max_length=80)
+    local_address:str=Field(max_length=45)
+    local_port:int=Field(ge=1,le=65535)
+    scheme:Literal['http','https']='http'
+    client_ids:list[int]=Field(max_length=10000)
+
+    @field_validator('name')
+    @classmethod
+    def valid_name(cls,value):
+        value=value.strip()
+        if not value or any(ord(c)<32 for c in value):raise ValueError('Укажите название устройства')
+        return value
+
+    @field_validator('local_address')
+    @classmethod
+    def local_ip(cls,value):
+        ip=ipaddress.ip_address(value.strip())
+        networks=('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')
+        if ip.version!=4 or not any(ip in ipaddress.ip_network(n) for n in networks) or int(ip.packed[-1]) in (0,255):
+            raise ValueError('Нужен локальный IPv4-адрес устройства, например 192.168.1.50')
+        return str(ip)
+
+
+async def device_principals(db,proposed,before,requested):
+    raw=list((await db.execute(select(ClientProfile,Client).join(Client,Client.id==ClientProfile.client_id))).all())
+    kinds=await enabled_profile_kinds(db)
+    eligible={c.id for p,c in raw if p.kind in kinds and p.kind.startswith('vless_') and p.is_enabled and p.uuid and access_allowed(c)}
+    if not set(requested)<=eligible:raise HTTPException(422,'Выберите клиентов с активным профилем VLESS')
+    settings={s.key:s.value for s in (await db.execute(select(Setting))).scalars()}
+    selected={i for r in proposed['resources'] if r['enabled'] for i in r['client_ids']}
+    old={(p['profile_id'],p['email']):p for p in before['principals']};base={p.id:p for p,c in raw};principals=[]
+    for profile,client in expand_profiles(raw,settings):
+        if client.id not in selected or client.id not in eligible or profile.kind not in kinds or not profile.kind.startswith('vless_') or not profile.is_enabled or not profile.uuid:continue
+        email=profile_email(profile,client.id);entry=old.get((profile.id,email));fingerprint=hashlib.sha256(base[profile.id].uuid.encode()).hexdigest()
+        if entry is None or entry['profile_fingerprint']!=fingerprint:
+            password=secrets.token_urlsafe(32)
+            entry={'client_id':client.id,'profile_id':profile.id,'email':email,'username':f'c{client.id}p{profile.id}-'+secrets.token_hex(5),
+                   'profile_fingerprint':fingerprint,'outbound_password':password,'password_hash':hashlib.sha256(password.encode()).hexdigest()}
+        principals.append(entry)
+    proposed['principals']=principals
+
+
+@router.post('/resources',dependencies=[Depends(require_feature)])
+async def create_device(body:DeviceCreate,db=Depends(get_db)):
+    async with lock:
+        before=read_policy()
+        if before['revision']!=body.revision:raise HTTPException(409,'Список изменился. Обновите страницу')
+        metadata=read_management()
+        if metadata.get('device_management')!=1:raise HTTPException(409,'Сначала обновите сервер и домашний агент для добавления устройств')
+        if any(r.get('local_address')==body.local_address and r.get('local_port')==body.local_port for r in before['resources']):raise HTTPException(409,'Устройство с таким адресом и портом уже добавлено')
+        used={r['id'] for r in before['resources']}
+        rid=next((i for i in range(1,65) if i not in used),None)
+        if rid is None:raise HTTPException(422,'Можно добавить не более 64 устройств')
+        proposed=json.loads(json.dumps(before))
+        resource={'id':rid,'name':body.name,'local_address':body.local_address,'local_port':body.local_port,'scheme':body.scheme,
+                  'domain':f'device-{rid}.'+before['resources'][0]['domain'].split('.',1)[1] if before['resources'] else f'device-{rid}.private.invalid',
+                  'virtual_ip':f'198.18.255.{rid}','public_port':body.local_port,'relay_port':17999+rid,'enabled':True,'client_ids':sorted(set(body.client_ids))}
+        proposed['resources'].append(resource);proposed['revision']+=1
+        await device_principals(db,proposed,before,body.client_ids)
+        write_policy(proposed)
+        try:
+            ok,_=await ClientService.sync_xray_clients(db)
+            if not ok:raise RuntimeError('sync failed')
+        except Exception:
+            before['revision']=proposed['revision']+1;write_policy(before)
+            await ClientService.restore_committed_configs(db)
+            raise HTTPException(503,'Не удалось добавить устройство. Предыдущие настройки восстановлены') from None
+        log_event('info','settings','Добавлено локальное устройство',{'resource_id':rid,'name':body.name})
+        return {'ok':True,'id':rid,'revision':proposed['revision'],'pending_approval':(body.local_address,body.local_port) not in approved_targets(proposed)}
+
+
+@router.put('/resources/{resource_id}/access',dependencies=[Depends(require_feature)])
+async def update_access(resource_id:int,body:AccessUpdate,db=Depends(get_db)):
+    async with lock:
+        before=read_policy()
+        if before['revision']!=body.revision:raise HTTPException(409,'Права уже изменены. Обновите страницу')
+        proposed=json.loads(json.dumps(before));resource=next((r for r in proposed['resources'] if r['id']==resource_id),None)
+        if resource is None:raise HTTPException(404,'Ресурс не найден')
+        requested=set(body.client_ids)
+        if any(i<=0 for i in requested):raise HTTPException(422,'Недопустимый клиент')
+        raw=list((await db.execute(select(ClientProfile,Client).join(Client,Client.id==ClientProfile.client_id))).all())
+        kinds=await enabled_profile_kinds(db)
+        eligible={c.id for p,c in raw if p.kind in kinds and p.kind.startswith('vless_') and p.is_enabled and p.uuid and access_allowed(c)}
+        added=requested-set(resource['client_ids'])
+        if not added<=eligible:raise HTTPException(422,'Нужен активный клиент с доступным профилем VLESS')
+        needs_sync=bool(added or (body.enabled and not resource['enabled']))
+        resource['client_ids']=sorted(requested);resource['enabled']=body.enabled;proposed['revision']+=1
+        if needs_sync:
+            settings={s.key:s.value for s in (await db.execute(select(Setting))).scalars()}
+            expanded=expand_profiles(raw,settings);base={p.id:p for p,c in raw}
+            selected={i for r in proposed['resources'] if r['enabled'] for i in r['client_ids']}
+            existing={(p['profile_id'],p['email']):p for p in before['principals']};principals=[]
+            for profile,client in expanded:
+                if client.id not in selected or client.id not in eligible or profile.kind not in kinds or not profile.kind.startswith('vless_') or not profile.is_enabled or not profile.uuid:continue
+                email=profile_email(profile,client.id);entry=existing.get((profile.id,email))
+                fingerprint=hashlib.sha256(base[profile.id].uuid.encode()).hexdigest()
+                if entry is None or entry['profile_fingerprint']!=fingerprint:
+                    password=secrets.token_urlsafe(32)
+                    entry={'client_id':client.id,'profile_id':profile.id,'email':email,'username':f'c{client.id}p{profile.id}-'+secrets.token_hex(5),
+                           'profile_fingerprint':fingerprint,'outbound_password':password,'password_hash':hashlib.sha256(password.encode()).hexdigest()}
+                principals.append(entry)
+            proposed['principals']=principals
+        write_policy(proposed)
+        if needs_sync:
+            try:
+                ok,_=await ClientService.sync_xray_clients(db)
+                if not ok:raise RuntimeError('sync failed')
+            except Exception:
+                before['revision']=proposed['revision']+1;write_policy(before)
+                await ClientService.restore_committed_configs(db)
+                raise HTTPException(503,'Не удалось применить доступ. Предыдущие права восстановлены') from None
+        log_event('info','settings','Изменён приватный доступ',{'resource_id':resource_id,'client_ids':sorted(requested),'enabled':body.enabled})
+        return {'ok':True,'revision':proposed['revision']}
+
+
+@router.get('/agent/recovery',dependencies=[Depends(require_feature)])
+async def recovery():
+    stored=read_management().get('bundle_encrypted')
+    if not stored:raise HTTPException(409,'Комплект восстановления ещё не подготовлен')
+    try:bundle=json.loads(decrypt_secret(stored))
+    except (ValueError,TypeError):raise HTTPException(503,'Не удалось открыть комплект восстановления') from None
+    if read_management().get('device_management')==1:
+        policy=read_policy();approved=approved_targets(policy)
+        allowed=bundle.get('config',{}).get('allowed',[])
+        known={(t['address'],t['port']) for t in allowed}
+        for r in policy['resources']:
+            target=(r.get('local_address'),r.get('local_port'))
+            if target in approved and target not in known:
+                allowed.append({'address':target[0],'port':target[1]});known.add(target)
+    log_event('info','settings','Владелец получил конфиг домашнего агента',{})
+    return JSONResponse(bundle,headers={'Cache-Control':'no-store','Pragma':'no-cache','Content-Disposition':'attachment; filename="md-next-agent.json"'})
+
+
+@router.get('/agent/ui-login',dependencies=[Depends(require_feature)])
+async def ui_login():
+    stored=read_management().get('ui_password_encrypted')
+    if not stored:raise HTTPException(409,'Веб-интерфейс агента ещё не настроен')
+    return JSONResponse({'password':decrypt_secret(stored)},headers={'Cache-Control':'no-store','Pragma':'no-cache'})

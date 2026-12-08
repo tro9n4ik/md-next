@@ -1,3 +1,5 @@
+from app.services.release_notes import parse_notes, installed_notes
+import base64
 """Authenticated, pinned first-party updates dispatched outside the API process."""
 import asyncio
 import json
@@ -65,7 +67,7 @@ async def get_status():
     installed = installed_info()
     if state.get('phase') == 'success' and state.get('commit') != installed['commit']:
         state = {**state, 'message': 'Предыдущее обновление завершено. Сейчас установлена другая сборка.'}
-    return {'installed': installed, 'job': state, 'can_install': sys.platform.startswith('linux') and APP_ROOT == Path('/opt/md-next') and (APP_ROOT / 'scripts/update-panel.py').is_file()}
+    return {'installed': installed, 'changes':installed_notes(APP_ROOT), 'job': state, 'can_install': sys.platform.startswith('linux') and APP_ROOT == Path('/opt/md-next') and (APP_ROOT / 'scripts/update-panel.py').is_file()}
 
 
 async def check_update(token=''):
@@ -98,6 +100,8 @@ async def check_update(token=''):
                 identity_notice = 'Установленная сборка определена автоматически по файлам панели.'
             elif not identity_notice:
                 identity_notice = 'Номер установленной сборки отсутствует или недоступен. Сверка файлов не подтвердила сборку из недавней истории main. Обновление заблокировано; нужна проверка установки администратором.'
+        compared_commits=[]
+        changes=[]
         relation = 'unknown'
         if len(current) >= 7 and commit.startswith(current):
             relation = 'identical'
@@ -105,8 +109,19 @@ async def check_update(token=''):
             comparison = await client.get(f'https://api.github.com/repos/{REPOSITORY}/compare/{current}...{commit}', headers=headers)
             if comparison.status_code == 200:
                 relation = comparison.json().get('status', 'unknown')
+                compared_commits=comparison.json().get('commits',[])
             elif comparison.status_code != 404:
                 comparison.raise_for_status()
+        if relation=='ahead':
+            try:
+                notes=await client.get(f'https://api.github.com/repos/{REPOSITORY}/contents/release-notes.json',params={'ref':commit},headers=headers)
+                if notes.status_code==200 and len(notes.content)<262144:
+                    payload=notes.json()
+                    if payload.get('encoding')=='base64':changes=parse_notes(base64.b64decode(payload['content']),installed.get('version'))
+            except (httpx.HTTPError,ValueError,KeyError,TypeError):pass
+            if not changes:
+                items=[c.get('commit',{}).get('message','').split('\n')[0][:300] for c in compared_commits[-30:]]
+                if items:changes=[{'version':'','title':'Изменения после установленной сборки','sections':[{'title':'Коммиты','items':items}]}]
         runs = await client.get(f'https://api.github.com/repos/{REPOSITORY}/actions/runs', params={'head_sha': commit, 'event': 'push', 'per_page': 30}, headers=headers)
         runs.raise_for_status()
         checks = [run for run in runs.json().get('workflow_runs', []) if run.get('path') in ('.github/workflows/ci.yml', '.github/workflows/secrets.yml')]
@@ -117,7 +132,7 @@ async def check_update(token=''):
         ready = verified and all(latest.get(path, {}).get('conclusion') == 'success' for path in ('.github/workflows/ci.yml', '.github/workflows/secrets.yml'))
     if relation == 'unknown' and not identity_notice:
         identity_notice = 'GitHub не подтвердил связь установленного коммита с main. Проверьте источник установки; автоматический переход на неизвестную или более старую сборку запрещён.'
-    return {'commit': commit, 'summary': data.get('commit', {}).get('message', '').split('\n')[0][:300], 'published_at': data.get('commit', {}).get('committer', {}).get('date'), 'available': relation == 'ahead', 'relation': relation, 'ready': ready, 'signature_verified': verified, 'installed': installed, 'identity_notice': identity_notice}
+    return {'changes':changes,'changelog_url':f'https://github.com/{REPOSITORY}/blob/{commit}/CHANGELOG.md','commit': commit, 'summary': data.get('commit', {}).get('message', '').split('\n')[0][:300], 'published_at': data.get('commit', {}).get('committer', {}).get('date'), 'available': relation == 'ahead', 'relation': relation, 'ready': ready, 'signature_verified': verified, 'installed': installed, 'identity_notice': identity_notice}
 
 
 async def start_update(commit, token=''):

@@ -6,4 +6,4 @@ description = "SHA-256 демонстрационного скриншота: р
 condition = "AND"
 paths = ['''^docs/assets/screenshots\.json$''']
 regexTarget = "line"
-regexes = ['''^\s*"client-access-demo\.jpg": "[a-f0-9]{64}",?$''']
+regexes = ['''^\s*"(?:client-access-demo|private-access-demo)\.jpg": "[a-f0-9]{64}",?$''']

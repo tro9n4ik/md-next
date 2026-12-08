@@ -18,6 +18,7 @@ interface SidebarProps {
 const Sidebar: React.FC<SidebarProps> = ({ onLogout }) => {
   const user = useCurrentUser();
   const isAdmin = user.role === "admin";
+  const feature=useQuery({queryKey:['privateNetworksFeature'],enabled:isAdmin&&user.username==='admin',queryFn:async()=>{const r=await apiFetch('/api/v1/private-networks/feature');if(!r.ok)throw new Error('Не удалось получить состояние модуля');return r.json() as Promise<{enabled:boolean}>;}});
   const [mobileOpen, setMobileOpen] = useState(false);
   const [dark, setDark] = useState(() => localStorage.getItem('theme') === 'dark');
   React.useEffect(() => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; localStorage.setItem('theme', dark ? 'dark' : 'light'); }, [dark]);
@@ -45,6 +46,7 @@ const Sidebar: React.FC<SidebarProps> = ({ onLogout }) => {
     { icon: Server, label: 'Узлы', to: '/nodes' },
     { icon: Radio, label: 'Протоколы', to: '/protocols' },
     { icon: Network, label: 'DNS', to: '/dns' },
+    ...(isAdmin && user.username === 'admin' && feature.data?.enabled ? [{ icon: ShieldCheck, label: 'Приватные сети', to: '/private-networks' }] : []),
     { icon: Route, label: 'Маршрутизация', to: '/routing' },
     { icon: Cloud, label: 'WARP', to: '/warp' },
     { icon: ShieldCheck, label: 'Обход БС', to: '/bypass' },

@@ -20,6 +20,7 @@ from app.services.client_limits import refresh_period, subscription_block_reason
 from app.services.client_activity import source_checked, record_activity
 from app.services.mtproto import collect_deltas, fetch_traffic_stats
 from app.services.subscription_routes import traffic_email
+from app.services.traffic_history import record_client_traffic
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,7 @@ async def _collect_client_traffic() -> None:
             except Exception:
                 logger.warning("Не удалось собрать статистику MTProto")
         result = await session.execute(select(ClientProfile, Client).join(Client, Client.id == ClientProfile.client_id))
+        sampled_up = sampled_down = 0
         for profile, client in result.all():
             up = down = 0
             if profile.kind == "mtproto":
@@ -125,6 +127,8 @@ async def _collect_client_traffic() -> None:
                 client.last_seen_at = now
             client.monthly_traffic_up = (client.monthly_traffic_up or 0) + up
             client.monthly_traffic_down = (client.monthly_traffic_down or 0) + down
+            sampled_up += up
+            sampled_down += down
         profs = (await session.execute(select(ClientProfile))).scalars().all()
         totals: dict[int, int] = {}
         for profile in profs:
@@ -144,6 +148,7 @@ async def _collect_client_traffic() -> None:
                 LIMITS_SYNC_PENDING = True
             if bool(client.cdn_access_blocked) != cdn_quota_exhausted(client, now):
                 LIMITS_SYNC_PENDING = True
+        await record_client_traffic(session,now,sampled_up,sampled_down)
         await session.commit()
         if quota_clients or LIMITS_SYNC_PENDING:
             LIMITS_SYNC_PENDING = True

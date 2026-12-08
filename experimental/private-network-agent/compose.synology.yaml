@@ -1,0 +1,26 @@
+version: '3.8'
+services:
+  private-agent:
+    image: md-next-private-agent:synology-0.3.0-dev
+    restart: unless-stopped
+    init: true
+    user: '65532:65532'
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 10s
+    volumes:
+      - ./config:/etc/md-next-private:ro
+      - ./management:/var/lib/md-next-agent:rw
+    ports:
+      - '192.168.1.102:18080:8080'
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: '5m'
+        max-file: '2'
+    # Import the image first. Web UI bound to NAS LAN address; no PIDs cgroup dependency.

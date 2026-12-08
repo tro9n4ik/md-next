@@ -77,6 +77,8 @@ coverage/
 .cache/
 .agents/
 .codex/
+/.country-tools/
+/.test-deps/
 # Local development state; never publish databases or service configuration.
 backend/.runtime/
 backend/migrations/

@@ -1,3 +1,4 @@
+import { trafficUrl, trafficKey } from '../utils/traffic';
 import CountryFlag from './ui/CountryFlag';
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -24,7 +25,7 @@ const heading = 'mb-4 flex items-center gap-2 text-sm font-semibold text-neutral
 
 const Metrics: React.FC = () => {
   const stats = useQuery<SystemStats>({ queryKey: ['systemStats'], queryFn: async () => { const r = await apiFetch('/api/v1/system/stats'); if (!r.ok) throw new Error('Не удалось получить данные сервера'); return r.json(); }, refetchInterval: 5000 });
-  const traffic = useQuery<TrafficStats>({ queryKey: ['systemTraffic'], queryFn: async () => { const r = await apiFetch('/api/v1/system/traffic'); if (!r.ok) throw new Error('Не удалось получить статистику трафика'); return r.json(); }, refetchInterval: 30000 });
+  const traffic = useQuery<TrafficStats>({ queryKey: trafficKey, queryFn: async () => { const r = await apiFetch(trafficUrl); if (!r.ok) throw new Error('Не удалось получить статистику трафика'); return r.json(); }, refetchInterval: 30000 });
   const clients = useQuery<DashboardClient[]>({ queryKey: ['clients'], queryFn: async () => { const r = await apiFetch('/api/v1/clients'); if (!r.ok) return []; return r.json(); }, refetchInterval: 15000 });
   const nodes = useQuery({ queryKey: ['nodes'], ...panelPolling<DashboardNode[]>('/api/v1/nodes') });
   const route = useQuery({ queryKey: ['clusterRoute'], ...panelPolling<RouteInfo>('/api/v1/cluster/route') });
@@ -47,7 +48,7 @@ const Metrics: React.FC = () => {
     <section className={card}>
       <h3 className={heading}><Network className="h-4 w-4" />Сеть и трафик</h3>
       <div className="grid grid-cols-2 gap-3"><div className="rounded-xl bg-neutral-50 p-3"><span className="text-xs text-neutral-500">Входящая скорость</span><div className="mt-1 font-semibold">↓ {formatSpeed(data?.net_speed.rx_bytes_per_sec || 0)}</div></div><div className="rounded-xl bg-neutral-50 p-3"><span className="text-xs text-neutral-500">Исходящая скорость</span><div className="mt-1 font-semibold">↑ {formatSpeed(data?.net_speed.tx_bytes_per_sec || 0)}</div></div></div>
-      <div className="mt-3 space-y-2 text-sm"><div className="flex justify-between"><span className="text-neutral-500">Сегодня</span><b>{formatBytes(traffic.data?.today.total || 0)}</b></div><div className="flex justify-between"><span className="text-neutral-500">30 дней</span><b>{formatBytes(traffic.data?.last_30_days.total || 0)}</b></div><div className="flex justify-between"><span className="text-neutral-500">Всего</span><b>{formatBytes(traffic.data?.all_time.total || 0)}</b></div></div>
+      <div className="mt-3 space-y-2 text-sm"><div className="flex justify-between"><span className="text-neutral-500">Сегодня</span><b>{formatBytes(traffic.data?.today.total || 0)}</b></div><div className="flex justify-between"><span className="text-neutral-500">30 дней · приём + передача</span><b>{formatBytes(traffic.data?.last_30_days.total || 0)}</b></div><div className="flex justify-between"><span className="text-neutral-500">Всего</span><b>{formatBytes(traffic.data?.all_time.total || 0)}</b></div></div>
     </section>
 
     <section className={card}>

@@ -19,6 +19,20 @@ jobs:
       - name: Проверка установщика и настоящего systemd в одноразовой VM
         run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT env "PATH=$PATH" MDNEXT_RUN_SYSTEMD_INSTALL_TEST=1 python -m pytest tests/test_kedrlink_installer.py tests/test_node_install_bootstrap.py -q --tb=short
         working-directory: backend
+  private-agent:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: experimental/private-network-agent
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath .
   node-transport:
     runs-on: ubuntu-latest
     defaults:
