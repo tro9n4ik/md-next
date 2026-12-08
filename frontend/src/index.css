@@ -269,3 +269,4 @@ html[data-theme="dark"] .route-symbol { color: #b0c9bf; }
   .traffic-plot text { font-size: 22px; }
   .dashboard-event time { font-size: 10px; }
 }
+@media(min-width:1280px){.dashboard-metrics.traffic-separated{grid-template-columns:repeat(5,minmax(0,1fr))}}.traffic-separated .overview-metric{align-items:flex-start}.traffic-separated .overview-metric>div{min-width:0}.traffic-separated .overview-metric p{overflow-wrap:anywhere}.traffic-period-details{flex-wrap:wrap;gap:12px}.traffic-period-details small{font-size:11px}

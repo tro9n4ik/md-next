@@ -1,0 +1,28 @@
+[Unit]
+Description=MD-Next Private Network Agent (experimental)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=md-private-agent
+Group=md-private-agent
+ExecStart=/usr/local/lib/md-next-private/private-agent -config /etc/md-next-private/agent.json
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

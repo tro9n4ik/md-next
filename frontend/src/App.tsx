@@ -35,6 +35,7 @@ const BackupsPage = lazy(() => import('./pages/BackupsPage'));
 const UsersPage = lazy(() => import('./pages/UsersPage'));
 const AccountPage = lazy(() => import('./pages/AccountPage'));
 const EventsPage = lazy(() => import('./pages/EventsPage'));
+const PrivateNetworksPage = lazy(() => import('./pages/PrivateNetworksPage'));
 
 const PageSkeleton: React.FC = () => (
   <div className="animate-pulse space-y-6">
@@ -70,6 +71,7 @@ const router = createHashRouter([{ element: <Shell />, children: [
   { path: '/clients/new', element: <ClientsPage /> },
   { path: '/clients/:id/access', element: <ClientAccessPage /> }, { path: '/nodes', element: <NodesPage /> },
   { path: '/routing', element: <RoutingPage /> }, { path: '/warp', element: <WarpPage /> },
+  { path: '/private-networks', element: <PrivateNetworksPage /> },
   { path: '/bypass', element: <BypassPage /> }, { path: '/protocols', element: <ProtocolsPage /> },
   { path: '/dns', element: <DnsPage /> }, { path: '/settings', element: <SettingsPage />, children: [
     { index: true, element: <SettingsIndex /> },

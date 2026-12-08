@@ -36,6 +36,7 @@ assets = root / 'docs/assets'
 manifest = json.loads((assets / 'screenshots.json').read_text())
 assert manifest['version'] == version, 'Regenerate screenshots for this release'
 expected = {
+    'private-networks-demo.jpg', 'private-access-demo.jpg', 'private-agent-demo.jpg', 'update-demo.jpg',
     'dashboard-demo.jpg', 'clients-demo.jpg', 'telegram-demo.jpg',
     'nodes-demo.jpg', 'warp-demo.jpg', 'protocols-demo.jpg',
     'subadmins-demo.jpg', 'dashboard-dark-demo.jpg',

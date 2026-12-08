@@ -318,7 +318,8 @@ class XrayService:
 
         if unavailable_selected or warp_usage == "all":
             rules.append({"type": "field", "network": "tcp,udp", "outboundTag": default_tag})
-        return json.dumps(config, indent=2)
+        from app.services.private_access.integration import apply_private_access
+        return json.dumps(apply_private_access(config), indent=2)
 
     @classmethod
     async def apply_config(

@@ -1,0 +1,105 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Navigate } from 'react-router-dom';
+import { Network, ExternalLink, Copy, Download, RefreshCw, ShieldCheck, KeyRound, Check, Plus } from 'lucide-react';
+import '../styles/private-networks.css';
+import Switch from '../components/ui/Switch';
+import PrivateClientAccessList from '../components/PrivateClientAccessList';
+import Drawer from '../components/ui/Drawer';
+import PageLayout from '../components/ui/PageLayout';
+import { useCurrentUser } from '../contexts/AuthContext';
+import { request, saveFile } from '../utils/operations';
+
+type Resource = { id: number; name: string; domain: string; address: string; port: number; enabled: boolean; client_ids: number[]; scheme?: 'http' | 'https'; pending_approval?: boolean; local_address?: string; local_port?: number };
+type Overview = { available: boolean; revision: number; agent: null | { name: string; online: boolean; version: string | null; last_seen: number | null; ui_url: string | null; expires_at: string | null; recovery_available: boolean }; resources: Resource[]; clients: { id: number; name: string; eligible: boolean }[] };
+const endpoint = '/api/v1/private-networks';
+
+export default function PrivateNetworksPage() {
+  const user = useCurrentUser();
+  const owner = user.role === 'admin' && user.username === 'admin';
+  const cache = useQueryClient();
+  const [tab, setTab] = useState<'overview' | 'access' | 'settings'>('overview');
+  const [selected, setSelected] = useState<number | null>(null);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [password, setPassword] = useState('');
+  const [manualConfig, setManualConfig] = useState('');
+  const [busy, setBusy] = useState(false);
+  const query = useQuery({ queryKey: ['privateNetworks'], enabled: owner, queryFn: () => request<Overview>(endpoint), refetchInterval: 5000 });
+  const access = useMutation({
+    mutationFn: ({ resource, ids, enabled }: { resource: Resource; ids: number[]; enabled: boolean }) => request(`${endpoint}/resources/${resource.id}/access`, { revision: query.data!.revision, client_ids: ids, enabled }, 'PUT'),
+    onSuccess: () => { setError(''); setMessage('Права сохранены'); },
+    onError: (e: Error) => { setMessage(''); setError(e.message); },
+    onSettled: () => cache.invalidateQueries({ queryKey: ['privateNetworks'] }),
+  });
+  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState({ name: '', local_address: '', local_port: 80, scheme: 'http', client_ids: [] as number[] });
+  const [formError, setFormError] = useState('');
+  const create = useMutation({
+    mutationFn: () => request<{id: number; pending_approval: boolean}>(`${endpoint}/resources`, { ...draft, revision: query.data!.revision }),
+    onSuccess: result => { setAdding(false); setSelected(result.id); setMessage(result.pending_approval ? 'Устройство добавлено. Разрешите новый адрес в интерфейсе агента на NAS.' : 'Устройство добавлено'); setError(''); cache.invalidateQueries({queryKey: ['privateNetworks']}); },
+    onError: (e: Error) => { setFormError(e.message); cache.invalidateQueries({queryKey: ['privateNetworks']}); },
+  });
+  function openCreate() { setDraft({name: '', local_address: '', local_port: 80, scheme: 'http', client_ids: []}); setFormError(''); setAdding(true); }
+  if (!owner) return <Navigate to="/clients" replace />;
+  const data = query.data;
+  if (data && 'enabled' in data && data.enabled === false) return <Navigate to="/settings" replace />;
+  const agent = data?.agent;
+  const resource = data?.resources.find(r => r.id === selected) || data?.resources[0];
+  async function config(download = false) {
+    setBusy(true); setError(''); setMessage('');
+    try {
+      const bundle = await request<unknown>(`${endpoint}/agent/recovery`);
+      const text = JSON.stringify(bundle, null, 2);
+      if (download) saveFile(text, 'md-next-agent.json');
+      else {
+        try { await navigator.clipboard.writeText(text); setMessage('Конфиг скопирован. Вставьте его в интерфейс домашнего агента.'); }
+        catch { setManualConfig(text); setMessage('Выделите и скопируйте конфиг ниже.'); }
+      }
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  async function credentials() {
+    if (password) { setPassword(''); return; }
+    setBusy(true); setError('');
+    try { setPassword((await request<{ password: string }>(`${endpoint}/agent/ui-login`)).password); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <PageLayout title="Приватные сети" description="Домашние ресурсы через ваш VPN" icon={Network} actions={<><button className="ui-button ui-button-secondary" onClick={() => query.refetch()}><RefreshCw size={16} />Обновить</button>{data?.available && <button className="ui-button ui-button-primary" onClick={openCreate}><Plus size={16} />Добавить устройство</button>}</>}>
+    {query.isLoading && <div className="ui-card ui-panel text-sm text-neutral-500">Загружаем приватную сеть…</div>}
+    {query.error && <div role="alert" className="ui-card ui-panel text-red-600">{query.error.message}</div>}
+    {data && !data.available && <section className="ui-card ui-panel"><h2 className="font-semibold">Домашний агент ещё не подключён</h2><p className="mt-2 text-sm text-neutral-500">После настройки агента здесь появятся его состояние, ресурсы и права доступа.</p></section>}
+    {data?.available && <>
+      <div className="private-tabs" role="tablist" aria-label="Приватная сеть">{(['overview', 'access', 'settings'] as const).map(key => <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => { setTab(key); setPassword(''); setManualConfig(''); setMessage(''); setError(''); }}>{key === 'overview' ? 'Устройства' : key === 'access' ? 'Доступ' : 'Настройки'}</button>)}</div>
+      {tab !== 'access' ? <>
+        {tab === 'overview' && <section className="private-summary ui-card"><span className="private-network-icon"><Network size={24} /></span><div><h2>{agent?.name || 'Домашняя сеть'}</h2><p>{agent?.online ? 'Агент подключён · устройства доступны через VPN' : 'Нет связи с агентом · проверьте подключение NAS'}</p></div><span className={`private-status ${agent?.online ? 'online' : ''}`}>{agent?.online ? 'В сети' : 'Нет связи'}</span></section>}
+        {tab === 'settings' && <>
+        <section className="ui-card ui-panel space-y-5"><div className="flex flex-wrap items-start justify-between gap-4"><div><div className="text-xs font-medium uppercase tracking-wider text-neutral-400">Домашний агент</div><h2 className="mt-1 text-lg font-semibold">{agent?.name || 'Домашняя сеть'}</h2><p className="mt-1 text-sm text-neutral-500">Прямое соединение с основным сервером, без выходных нод</p></div><span className={`rounded-full px-3 py-1.5 text-xs font-medium ${agent?.online ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>{agent?.online ? '● В сети' : '○ Нет связи'}</span></div>
+          <div className="grid gap-5 border-t border-neutral-100 pt-4 sm:grid-cols-3"><div><p className="text-xs text-neutral-400">Последняя связь</p><p className="mt-1 text-sm">{agent?.last_seen ? new Date(agent.last_seen * 1000).toLocaleString('ru') : 'Ещё не подключался'}</p></div><div><p className="text-xs text-neutral-400">Версия</p><p className="mt-1 text-sm">{agent?.version || '—'}</p></div><div><p className="text-xs text-neutral-400">Сертификат действует до</p><p className={`mt-1 text-sm ${agent?.expires_at && Date.parse(agent.expires_at) < query.dataUpdatedAt ? 'text-red-600' : ''}`}>{agent?.expires_at ? new Date(agent.expires_at).toLocaleDateString('ru') : '—'}</p></div></div>
+          <div className="flex flex-wrap gap-2">{agent?.ui_url && <a className="ui-button ui-button-secondary" href={agent.ui_url} target="_blank" rel="noreferrer"><ExternalLink size={16} />Управление агентом</a>}<button disabled={busy || !agent?.ui_url} className="ui-button ui-button-secondary" onClick={credentials}><KeyRound size={16} />{password ? 'Скрыть пароль' : 'Пароль агента'}</button></div>
+          {password && <div className="flex flex-wrap items-center gap-3 rounded-xl bg-neutral-50 p-3"><code className="break-all text-sm">{password}</code><button className="ui-button ui-button-secondary" onClick={async () => { try { await navigator.clipboard.writeText(password); setMessage('Пароль скопирован'); } catch { setMessage('Выделите и скопируйте пароль'); } }}><Copy size={14} />Копировать</button></div>}
+        </section>
+        <section className="ui-card ui-panel space-y-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="font-semibold">Конфиг для восстановления</h2><p className="mt-1 max-w-xl text-sm text-neutral-500">Если настройки контейнера повреждены, вставьте этот конфиг в его веб-интерфейс. В нём уже есть нужные сертификаты и ключи.</p></div><div className="flex gap-2"><button disabled={busy || !agent?.recovery_available} onClick={() => config()} className="ui-button ui-button-primary"><Copy size={16} />Скопировать конфиг</button><button disabled={busy || !agent?.recovery_available} onClick={() => config(true)} className="ui-button ui-button-secondary" aria-label="Скачать конфиг"><Download size={16} /></button></div></div><p className="text-xs text-neutral-400">Конфиг содержит секретные ключи. Для истёкшего сертификата нужен новый комплект.</p>{manualConfig && <div><textarea className="w-full rounded-xl border border-neutral-200 p-3 font-mono text-xs" rows={8} value={manualConfig} readOnly aria-label="Конфиг агента" onFocus={e => e.currentTarget.select()} /><button className="ui-button ui-button-secondary mt-2" onClick={() => setManualConfig('')}>Скрыть конфиг</button></div>}</section>
+        </>}
+        {tab === 'overview' && <section className="ui-card ui-panel space-y-4"><div className="flex items-center justify-between"><h2 className="font-semibold">Устройства</h2><span className="text-sm text-neutral-400">{data.resources.length}</span></div>{data.resources.map(r => <div key={r.id} className="private-device"><div className="flex items-center gap-3"><span className="rounded-xl bg-emerald-50 p-3 text-emerald-600"><ShieldCheck size={19} /></span><div><h3 className="font-medium">{r.name}</h3><span className="private-device-address">{r.address}{r.port === 80 ? '' : `:${r.port}`}</span><p className="text-xs text-neutral-500">{r.pending_approval ? 'Ожидает разрешения на NAS' : r.enabled ? `Клиентов с доступом: ${r.client_ids.length}` : 'Доступ отключён'}</p></div></div><div className="flex flex-wrap gap-2">{r.pending_approval && agent?.ui_url && <a href={agent.ui_url} target="_blank" rel="noreferrer" className="ui-button ui-button-primary">Разрешить на NAS</a>}<button className="ui-button ui-button-secondary" onClick={() => { setSelected(r.id); setTab('access'); }}>Права доступа</button>{r.enabled && !r.pending_approval && <a href={`${r.scheme || 'http'}://${r.address}:${r.port}/`} target="_blank" rel="noreferrer" className="ui-button ui-button-secondary"><ExternalLink size={15} />Открыть</a>}</div></div>)}<p className="text-xs text-neutral-400">Откройте устройство при включённом VPN. Доступ получают только выбранные клиенты.</p></section>}
+      </> : resource && <section className="ui-card ui-panel space-y-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-semibold">Доступ к устройствам</h2><p className="mt-1 text-sm text-neutral-500">Доступ получают только отмеченные клиенты.</p></div><select aria-label="Устройство" className="rounded-xl border border-neutral-200 bg-transparent p-2 text-sm" value={resource.id} onChange={e => setSelected(Number(e.target.value))}>{data.resources.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>
+          <div className="private-access-enabled"><span>Устройство доступно</span><Switch label="Устройство доступно" checked={resource.enabled} disabled={access.isPending} onChange={enabled => access.mutate({resource, ids: resource.client_ids, enabled})} /></div>
+          <PrivateClientAccessList key={resource.id} clients={data.clients} selected={resource.client_ids} disabled={access.isPending} onToggle={(id, checked) => access.mutate({resource, enabled: resource.enabled, ids: checked ? [...resource.client_ids, id] : resource.client_ids.filter(value => value !== id)})} />
+          <p className="text-xs text-neutral-400">Изменения применяются сразу. При выдаче нового доступа VPN может кратковременно переподключиться.</p>
+        </section>}
+      {(message || error || access.isPending) && <div role={error ? 'alert' : 'status'} className={`flex items-center gap-2 text-sm ${error ? 'text-red-600' : 'text-emerald-600'}`}>{!error && !access.isPending && <Check size={16} />}{error || (access.isPending ? 'Применяем права…' : message)}</div>}
+    </>}
+    {adding && <Drawer title="Добавить устройство" onClose={() => setAdding(false)} busy={create.isPending}>
+      <form className="private-device-form space-y-5" onSubmit={e => { e.preventDefault(); setFormError(''); create.mutate(); }}>
+        <label className="block text-sm font-medium">Название<input autoFocus required maxLength={80} className="ui-input mt-2 w-full" value={draft.name} onChange={e => setDraft({...draft, name: e.target.value})} placeholder="Например, Home Assistant" /></label>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><label className="block text-sm font-medium">Локальный IP<input required className="ui-input mt-2 w-full" value={draft.local_address} onChange={e => setDraft({...draft, local_address: e.target.value})} placeholder="192.168.1.50" /></label><label className="block text-sm font-medium">Порт<input required type="number" min={1} max={65535} className="ui-input mt-2 w-full" value={draft.local_port} onChange={e => setDraft({...draft, local_port: Number(e.target.value)})} /></label></div>
+        <label className="block text-sm font-medium">Протокол<select className="ui-input mt-2 w-full" value={draft.scheme} onChange={e => setDraft({...draft, scheme: e.target.value, local_port: draft.local_port === 80 && e.target.value === 'https' ? 443 : draft.local_port === 443 && e.target.value === 'http' ? 80 : draft.local_port})}><option value="http">HTTP</option><option value="https">HTTPS</option></select></label>
+        <fieldset><legend className="mb-2 text-sm font-medium">Кому разрешён доступ</legend><PrivateClientAccessList clients={data?.clients.filter(c => c.eligible) || []} selected={draft.client_ids} draft pageSize={5} onToggle={(id, checked) => setDraft(value => ({...value, client_ids: checked ? [...value.client_ids, id] : value.client_ids.filter(item => item !== id)}))} /><p className="mt-2 text-xs text-neutral-500">Если никого не выбрать, доступ останется закрытым.</p></fieldset>
+        <p className="rounded-xl bg-neutral-50 p-3 text-xs text-neutral-500">После добавления разрешите новый локальный адрес в интерфейсе агента на NAS. Повторно загружать конфиг не нужно.</p>
+        {formError && <p role="alert" className="text-sm text-red-600">{formError}</p>}
+        <div className="flex justify-end gap-2"><button type="button" className="ui-button ui-button-secondary" disabled={create.isPending} onClick={() => setAdding(false)}>Отмена</button><button type="submit" className="ui-button ui-button-primary" disabled={create.isPending}>{create.isPending ? 'Добавляем…' : 'Добавить'}</button></div>
+      </form>
+    </Drawer>}
+  </PageLayout>;
+}

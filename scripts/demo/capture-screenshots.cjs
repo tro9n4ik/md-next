@@ -10,7 +10,9 @@ const version = fs.readFileSync(path.join(root, 'backend/VERSION'), 'utf8').trim
 const dist = path.join(root, 'frontend/dist');
 const assets = path.join(root, 'docs/assets');
 const GiB = 1024 ** 3;
-const epoch = Date.parse('2026-11-02T07:30:00Z');
+const epoch = Date.parse('2026-12-08T07:30:00Z');
+let demoFeature=false;
+const releaseNotes=JSON.parse(fs.readFileSync(path.join(root,'release-notes.json'),'utf8')).releases;
 const iso = offset => new Date(epoch + offset).toISOString();
 const groups = [
   {id:1,name:'Семья',color:'emerald',count:2},
@@ -48,8 +50,15 @@ const presets=[
 ].map(([key,title,domains,selected])=>({key,title,domains,description:'Выбранные домены используют выход WARP активной ноды.',state:{total:selected?domains.length:0,missing:0,extra:0}}));
 const failures=[];let statsTick=0;
 function fixture(url,method) {
+  if(url.pathname==='/api/status')return {state:'online',message:'Подключён к основному серверу',server:'https://panel.example.test:17443/v1/config',expires:'2026-12-15T07:30:00Z',resources:3,version:'0.3.0-dev',csrf:'demo-only',targets:[{address:'192.168.1.10',port:5000},{address:'192.168.1.20',port:8123},{address:'192.168.1.1',port:80}],pending:[]};
+  if(url.pathname==='/api/v1/private-networks/feature')return {enabled:demoFeature,configured:true,compatibility:'Агент протестирован только на Synology/XPEnology'};
+  if(url.pathname==='/api/v1/private-networks')return {enabled:true,available:true,revision:1,agent:{name:'Домашняя сеть',online:true,last_seen:epoch/1000,version:'0.3.0-dev',ui_url:'http://192.168.1.10:18080',expires_at:'2026-12-15T07:30:00Z',recovery_available:true},resources:[{id:1,name:'Synology DSM',domain:'nas.private.example.test',address:'198.18.255.1',port:5000,scheme:'http',enabled:true,pending_approval:false,client_ids:[1,2]},{id:2,name:'Home Assistant',domain:'ha.private.example.test',address:'198.18.255.2',port:8123,scheme:'http',enabled:true,pending_approval:false,client_ids:[1]},{id:3,name:'Роутер',domain:'router.private.example.test',address:'198.18.255.3',port:80,scheme:'http',enabled:true,pending_approval:false,client_ids:[1]}],clients:clients.map(c=>({id:c.id,name:c.name,eligible:true}))};
+  if(url.pathname==='/api/v1/system/updates')return {installed:{version:'2.5.14',commit:'a'.repeat(40)},job:{phase:'idle'},can_install:true,changes:[]};
+  if(url.pathname==='/api/v1/system/updates/check')return {commit:'b'.repeat(40),summary:'Добавил приватные сети и раздельный учёт трафика',available:true,ready:true,signature_verified:true,published_at:iso(0),relation:'ahead',changes:releaseNotes,changelog_url:'https://github.com/tro9n4ik/md-next/blob/main/CHANGELOG.md'};
+  if(url.pathname==='/api/v1/system/updates/components')return {components:[{key:'xray',name:'Xray-core',version:'26.10.31',status:'running',description:'Работает'},{key:'nginx',name:'Nginx',version:'1.28.3',status:'running',description:'Работает'}]};
+
   const p=url.pathname;
-  if(p==='/api/v1/auth/me')return {id:1,username:'demo_admin',role:'admin',is_active:true,totp_enabled:true,view_all_clients:true,can_issue_subscriptions:true,can_delete_subscriptions:true,can_pause_subscriptions:true};
+  if(p==='/api/v1/auth/me')return {id:1,username:'admin',role:'admin',is_active:true,totp_enabled:true,view_all_clients:true,can_issue_subscriptions:true,can_delete_subscriptions:true,can_pause_subscriptions:true};
   if(p==='/api/v1/system/info')return {hostname:'md-next-demo',version};
   if(p==='/api/v1/system/health')return health;
   if(p==='/api/v1/system/stats'){
@@ -57,7 +66,7 @@ function fixture(url,method) {
     const scale=wave[statsTick++%wave.length];
     return {cpu_percent:7.4,memory:{used:650*1024**2,total:2*GiB},disk:{used:7.3*GiB,total:40*GiB},uptime:9*86400+5*3600,net_speed:{rx_bytes_per_sec:scale*900*1024,tx_bytes_per_sec:scale*540*1024}};
   }
-  if(p==='/api/v1/system/traffic')return {last_30_days:{total:492*GiB},today:{total:18.4*GiB}};
+  if(p==='/api/v1/system/traffic')return {last_30_days:{total:984*GiB},today:{total:36.8*GiB},all_time:{total:1820*GiB},timezone:'Asia/Krasnoyarsk',clients:{today:{total:18.4*GiB},last_30_days:{total:492*GiB},recorded_total:910*GiB,history_since:'2026-11-01T00:00:00Z',partial_today:false,partial_30_days:false}};
   if(p==='/api/v1/clients/exit-options')return {nodes:nodes.map(n=>({...n,selectable:true,assigned_clients:0})),common:{mode:'node',node:nodes[0]},common_clients:6,total_clients:6};
   if(p==='/api/v1/settings/subscription')return {name:'MD-Next Demo'};
   if(p==='/api/v1/warp/uplink')return {enabled:false,ready:true,paused:false,preparing:false,can_prepare:true,node_id:1,node_name:'Нидерланды',job:{phase:'idle',message:'Локальный WARP подготовлен'},check:null};
@@ -90,6 +99,7 @@ function fixture(url,method) {
 (async()=>{
   const server=http.createServer((req,res)=>{
     const pathname=new URL(req.url,'http://localhost').pathname;
+    if(pathname==='/agent-demo'){res.setHeader('Content-Type','text/html; charset=utf-8');res.end(fs.readFileSync(path.join(root,'experimental/private-network-agent/web.html'),'utf8').replaceAll('{{nonce}}','demo'));return;}
     const filename=path.resolve(dist,'.'+(pathname==='/'?'/index.html':pathname));
     if(!filename.startsWith(dist+path.sep)){res.writeHead(403).end();return;}
     try{res.setHeader('Content-Type',filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':filename.endsWith('.svg')?'image/svg+xml':'text/html');res.end(fs.readFileSync(filename));}catch{res.writeHead(404).end();}
@@ -145,6 +155,11 @@ function fixture(url,method) {
     await open('/protocols');await page.getByLabel('Reality SNI',{exact:true}).waitFor();await page.locator('[data-sni-scanner] > summary').click();await page.getByLabel('Домены для проверки').fill('www.example.com\nredirect.example.com');await page.getByRole('button',{name:'Проверить домены',exact:true}).click();await page.getByRole('button',{name:'Выбрать SNI: www.example.com'}).waitFor();await capture('protocols-demo.jpg','/protocols');
     await open('/settings/users');await page.getByRole('button',{name:'Настроить operator',exact:true}).click();await page.getByRole('dialog').waitFor();await capture('subadmins-demo.jpg','/settings/users',{drawer:true});await page.getByRole('dialog').getByRole('button',{name:'Закрыть',exact:true}).click();
     await open('/settings/telegram');await capture('telegram-demo.jpg','/settings/telegram');
+    demoFeature=true;
+    await open('/private-networks');await page.getByRole('heading',{name:'Home Assistant',exact:true}).waitFor();await capture('private-networks-demo.jpg','/private-networks');
+    await page.getByRole('tab',{name:'Доступ',exact:true}).click();await page.getByRole('heading',{name:'Доступ к устройствам',exact:true}).waitFor();await capture('private-access-demo.jpg','/private-networks');
+    await open('/settings/update');await page.getByRole('button',{name:'Проверить обновления',exact:true}).click();await page.getByRole('heading',{name:'Что изменится после обновления',exact:true}).waitFor();await capture('update-demo.jpg','/settings/update');
+    await page.goto(base+'/agent-demo');await page.getByRole('heading',{name:'Разрешённые устройства',exact:true}).waitFor();await capture('private-agent-demo.jpg','/agent-demo');
     assert.deepEqual(failures,[],'All fixtures and runtime checks must pass');
     const files=Object.fromEntries(Object.keys(captures).sort().map(name=>[name,crypto.createHash('sha256').update(fs.readFileSync(path.join(assets,name))).digest('hex')]));
     fs.writeFileSync(path.join(assets,'screenshots.json'),JSON.stringify({version,source_base_commit:require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),demo:true,generated_from_worktree:true,captured_at:iso(0),files,captures},null,2)+'\n');

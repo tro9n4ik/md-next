@@ -8,13 +8,14 @@ import pathlib
 import time as monotonic_time
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.database import get_db
 from app.models.traffic import TrafficSample
+from app.services.traffic_history import traffic_summary
 from app.api.auth import require_admin
 from app.services.net_utils import get_primary_interface
 from app.models.setting import Setting
@@ -110,52 +111,8 @@ async def get_system_stats():
     return stats
 
 @router.get("/traffic", dependencies=[Depends(require_admin)])
-async def get_system_traffic(db: AsyncSession = Depends(get_db)):
-    now = datetime.datetime.now(datetime.timezone.utc)
-    start_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    start_30d = now - datetime.timedelta(days=30)
-
-    # За сегодня
-    q_today = select(
-        func.coalesce(func.sum(TrafficSample.rx_bytes), 0),
-        func.coalesce(func.sum(TrafficSample.tx_bytes), 0)
-    ).where(TrafficSample.timestamp >= start_today)
-    res_today = (await db.execute(q_today)).first()
-    rx_today, tx_today = res_today[0], res_today[1]
-
-    # За 30 дней
-    q_30d = select(
-        func.coalesce(func.sum(TrafficSample.rx_bytes), 0),
-        func.coalesce(func.sum(TrafficSample.tx_bytes), 0)
-    ).where(TrafficSample.timestamp >= start_30d)
-    res_30d = (await db.execute(q_30d)).first()
-    rx_30d, tx_30d = res_30d[0], res_30d[1]
-
-    # За всё время
-    q_all = select(
-        func.coalesce(func.sum(TrafficSample.rx_bytes), 0),
-        func.coalesce(func.sum(TrafficSample.tx_bytes), 0)
-    )
-    res_all = (await db.execute(q_all)).first()
-    rx_all, tx_all = res_all[0], res_all[1]
-
-    return {
-        "today": {
-            "rx": rx_today,
-            "tx": tx_today,
-            "total": rx_today + tx_today
-        },
-        "last_30_days": {
-            "rx": rx_30d,
-            "tx": tx_30d,
-            "total": rx_30d + tx_30d
-        },
-        "all_time": {
-            "rx": rx_all,
-            "tx": tx_all,
-            "total": rx_all + tx_all
-        }
-    }
+async def get_system_traffic(db: AsyncSession = Depends(get_db), tz: str = Query(default='UTC',min_length=1,max_length=128)):
+    return await traffic_summary(db,tz)
 
 
 async def _service_active(service: str) -> tuple[bool, str]:

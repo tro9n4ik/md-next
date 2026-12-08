@@ -201,6 +201,8 @@ app.include_router(warp_router)
 app.include_router(routing_router)
 app.include_router(events_router)
 app.include_router(cdn_router)
+from app.api.private_networks import router as private_networks_router
+app.include_router(private_networks_router)
 
 @app.get("/")
 async def root():

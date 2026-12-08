@@ -1,24 +1,28 @@
 {
-  "version": "2.5.14",
-  "source_base_commit": "d2f445e25c3613284853b39ddad03d4df56401f3",
+  "version": "2.6.0",
+  "source_base_commit": "e7074f692bf7a361e8843f8a63c7223881533225",
   "demo": true,
   "generated_from_worktree": true,
-  "captured_at": "2026-11-02T07:30:00.000Z",
+  "captured_at": "2026-12-08T07:30:00.000Z",
   "files": {
-    "client-access-demo.jpg": "d706f278436cb34eafce40e6f84696df77066a25a6e9d15f3dd198dc63f47403",
-    "client-countries-demo.jpg": "29a3e557cdd760de980d0450886cc3a69b377197bf6e719e8384dcabd7ecc7fb",
-    "client-create-demo.jpg": "25928efd226265327f9adf0283f6c80ecc42aab07889fd262dde3b41deb676a3",
-    "client-manage-demo.jpg": "8f286c9f3ede6d0a5f581d65f60e615da0ebd14a455afb685a512c65dd2a0d4e",
-    "clients-demo.jpg": "84774cd03d8ee6e258e1aa6a96a9819407b026379110acb66099c069f8a185c3",
-    "dashboard-dark-demo.jpg": "77cb2f8c19d76babc5057ffbb5cae282a911dd6f40a0a0663db8eb4961c4b827",
-    "dashboard-demo.jpg": "cddec4b7a43d5c858510d76153c89f7efd0508d0967cc40be359586cafe05964",
-    "nodes-demo.jpg": "470fc797cc18de8a0beb97097c04e6b1aeb2c80a166b1f4f5a33acf6c7a10b36",
-    "protocols-demo.jpg": "456f4668d0b16bc88a2e4358036e1e78335f4983ce53452a14458db803658965",
-    "settings-demo.jpg": "750d79680a13cb0464fafe4e576ae6c9def74b85d7507d1a6ad9e0a768dc0bc9",
-    "subadmins-demo.jpg": "b008c5cf1a30b261974079001b8c348180ea858be9d45d0852551dbb64f2b68f",
-    "telegram-demo.jpg": "2f148e180f9dda54f7e75a6893e54a2fda30c6f1ee8dc0696aae38c915575303",
-    "warp-demo.jpg": "ba229a3020acad4fff36fc13616c9b1bce0a0e2da79ac05ab3eceee6d87c3364",
-    "wiki-demo.jpg": "7ab52c2e847838e0bdbffbb959f44e8fbc9f338c204ca3ca6048a2621c3bf9bc"
+    "client-access-demo.jpg": "b3ee35ee5439cdd995651e75f62326ed4843b98a13ed38da7ca0b36cebdb28b8",
+    "client-countries-demo.jpg": "e87792f3466d6ea2cd36b476cec727c8f93b2f16ca8cc2407af88dac07f86ac7",
+    "client-create-demo.jpg": "02368b2c022358ce9561213c42d7714b56c551798ceb60ca32e0a916a006b900",
+    "client-manage-demo.jpg": "a14901739d0048c10811844ae79e318af94b2d2315412f37111230ae6d8df789",
+    "clients-demo.jpg": "afd57f479ee9c04f1e8d55668e390383af8973a8938956417b99906f50db2419",
+    "dashboard-dark-demo.jpg": "c91a8a429c5d75e8cef4114b5a3e35cd18c37069a4779cc20a44f315bcfa1c6b",
+    "dashboard-demo.jpg": "179060e50bcecdb4b3679a93851c343f096ccb9d63a1e0b677a6b19f78430151",
+    "nodes-demo.jpg": "13e5d5ea5e6a7c65795652d5e10ba7dd33b9c8afcfcd8e204993484132a0a1f1",
+    "private-access-demo.jpg": "72a0332637e23d07afbf3a1a4dc3ee12c53aaf00862d7eb3d6aac38cecc57130",
+    "private-agent-demo.jpg": "aa92e897d28696fddc1d7040c55ae6bb3013da25062b0f82df0b85a22a06e4c2",
+    "private-networks-demo.jpg": "9fabeb4d439ae708f4a8be274a079c6c4242216b795db6e318109432f6362d56",
+    "protocols-demo.jpg": "b860c42d9822311dc96bb4ff093278b291cc22e8e8ce0dc9af375f6c85ec1161",
+    "settings-demo.jpg": "a31663a64819dba167e2562e196675aee0f97f7244de44ea76467aed70ac13e8",
+    "subadmins-demo.jpg": "5d752f62f1ef51206c4663de57249a9e9488db9f93b3f8aa5592afdbe70a7698",
+    "telegram-demo.jpg": "54c61f50c5824187bb175152168f39fcddc81733aea965c3e51e8536f8faf928",
+    "update-demo.jpg": "76b40cf7907dc422ca124059ba9dc20514bb24047635e4ffe781b311c3cb81b5",
+    "warp-demo.jpg": "d184300e4c446a64a3dc1e1e28ce11401a98cfc77ce63cca631e656183035063",
+    "wiki-demo.jpg": "0c03ac4dbdecaf3a37962c2660e52241ca2b7e28b6c6bd4e9e7cbe3e88ecb29a"
   },
   "captures": {
     "dashboard-demo.jpg": {
@@ -127,6 +131,38 @@
     },
     "telegram-demo.jpg": {
       "route": "/settings/telegram",
+      "theme": "light",
+      "viewport": {
+        "width": 1920,
+        "height": 1080
+      }
+    },
+    "private-networks-demo.jpg": {
+      "route": "/private-networks",
+      "theme": "light",
+      "viewport": {
+        "width": 1920,
+        "height": 1080
+      }
+    },
+    "private-access-demo.jpg": {
+      "route": "/private-networks",
+      "theme": "light",
+      "viewport": {
+        "width": 1920,
+        "height": 1080
+      }
+    },
+    "update-demo.jpg": {
+      "route": "/settings/update",
+      "theme": "light",
+      "viewport": {
+        "width": 1920,
+        "height": 1080
+      }
+    },
+    "private-agent-demo.jpg": {
+      "route": "/agent-demo",
       "theme": "light",
       "viewport": {
         "width": 1920,
