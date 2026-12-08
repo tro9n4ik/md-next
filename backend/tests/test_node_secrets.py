@@ -23,6 +23,20 @@ from app.services.node_transport import node_outbound
 from conftest import TestingSessionLocal
 
 
+def test_backup_before_traffic_history_upgrade_remains_readable(tmp_path,monkeypatch):
+    backend=Path(__file__).resolve().parents[1]
+    config=Config();config.set_main_option('script_location',str(backend/'alembic'))
+    monkeypatch.chdir(tmp_path);monkeypatch.setattr(backups,'BACKUP_DIR',tmp_path/'backups')
+    command.upgrade(config,'0025_node_hosting_url')
+    with sqlite3.connect('md_next.db') as db:
+        db.execute("INSERT INTO nodes (id,name,host,port,protocol) VALUES (1,'Existing','192.0.2.1',443,'trojan')")
+    password='synthetic-backup-password';meta=backups.create_backup(password)
+    blob=(backups.BACKUP_DIR/meta['name']).read_bytes()
+    command.upgrade(config,'head')
+    restored=backups.read_backup(blob,password)
+    assert restored['tables']['nodes'][0]['name']=='Existing'
+
+
 def test_pre_agent_backup_migration_and_no_revived_agent_credentials(tmp_path, monkeypatch):
     backend = Path(__file__).resolve().parents[1]
     config = Config()
