@@ -21,6 +21,11 @@ def issue_pair(agent_id: str, server_names: tuple[str,...]) -> dict[str,bytes]:
     ca=(x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name).public_key(ca_key.public_key())
         .serial_number(x509.random_serial_number()).not_valid_before(now-timedelta(minutes=1))
         .not_valid_after(now+timedelta(days=30)).add_extension(x509.BasicConstraints(ca=True,path_length=0),True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),False)
+        .add_extension(x509.KeyUsage(digital_signature=False,content_commitment=False,key_encipherment=False,
+                                    data_encipherment=False,key_agreement=False,key_cert_sign=True,crl_sign=True,
+                                    encipher_only=False,decipher_only=False),True)
         .sign(ca_key,hashes.SHA256()))
     result={'ca.pem':ca.public_bytes(serialization.Encoding.PEM)}
     for role,cn,usage in [('server',server_names[0],ExtendedKeyUsageOID.SERVER_AUTH),('agent',agent_id,ExtendedKeyUsageOID.CLIENT_AUTH)]:
@@ -29,6 +34,11 @@ def issue_pair(agent_id: str, server_names: tuple[str,...]) -> dict[str,bytes]:
               .issuer_name(ca_name).public_key(key.public_key()).serial_number(x509.random_serial_number())
               .not_valid_before(now-timedelta(minutes=1)).not_valid_after(now+timedelta(days=7))
               .add_extension(x509.BasicConstraints(ca=False,path_length=None),True)
+              .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()),False)
+              .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),False)
+              .add_extension(x509.KeyUsage(digital_signature=True,content_commitment=False,key_encipherment=False,
+                                          data_encipherment=False,key_agreement=False,key_cert_sign=False,crl_sign=False,
+                                          encipher_only=False,decipher_only=False),True)
               .add_extension(x509.ExtendedKeyUsage([usage]),False))
         if role=='server':
             names=[]

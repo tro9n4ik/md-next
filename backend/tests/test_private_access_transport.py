@@ -47,6 +47,7 @@ def test_mtls_identity_credential_and_revocation(tmp_path):
     server=make_server(('127.0.0.1',0),registry,config,certificate=tmp_path/'server.pem',private_key=tmp_path/'server.key',agent_ca=tmp_path/'ca.pem')
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     context=ssl.create_default_context(cafile=str(tmp_path/'ca.pem'))
+    context.verify_flags |= ssl.VERIFY_X509_STRICT
     context.load_cert_chain(tmp_path/'agent.pem',tmp_path/'agent.key')
     def request(credential=key,identity=agent,tls=context):
         req=urllib.request.Request(f'https://localhost:{server.server_port}/v1/config',headers={
