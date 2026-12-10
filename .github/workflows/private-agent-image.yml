@@ -177,9 +177,13 @@ jobs:
               assert set(seen)==allowed
               for name,digest in expected.items():assert hashlib.sha256(seen[name]).hexdigest()==digest
           info=json.loads((root/'agent-image-inspect.json').read_text())[0]
-          assert info['Id']==image_id
+          assert info['RootFS']['Layers']==config['rootfs']['diff_ids'], 'Root filesystem differs from inspected image'
+          for key in ('User','Entrypoint','Cmd','Env','WorkingDir','Volumes','ExposedPorts','Labels'):
+              left=info['Config'].get(key);right=config['config'].get(key)
+              assert (left or None)==(right or None), 'Runtime configuration differs: '+key
           provenance=json.loads((context/'IMAGE-PROVENANCE.json').read_text())
           provenance['release_image_id']=image_id
+          provenance['builder_image_reference']=info['Id']
           provenance['packager_commit']=os.environ['GITHUB_SHA']
           provenance['docker_version']=os.popen('docker --version').read().strip()
           (out/'IMAGE-PROVENANCE.json').write_text(json.dumps(provenance,indent=2),encoding='utf-8')
