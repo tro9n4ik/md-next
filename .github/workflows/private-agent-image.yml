@@ -162,7 +162,7 @@ jobs:
               image_id='sha256:'+hashlib.sha256(image_config).hexdigest()
               config=json.loads(image_config)
               assert config['os']=='linux' and config['architecture']=='amd64' and config['config']['User']=='65532:65532'
-              assert not config['config'].get('Env')
+              assert all(value=='PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' for value in config['config'].get('Env') or []), 'Unexpected image environment'
               for layer_name in manifest['Layers']:
                   layer=archive.extractfile(layer_name).read()
                   with tarfile.open(fileobj=io.BytesIO(layer),mode='r:*') as contents:
