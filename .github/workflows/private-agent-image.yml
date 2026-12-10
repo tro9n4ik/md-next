@@ -1,0 +1,239 @@
+name: Контейнер домашнего агента Synology
+on:
+  push:
+    branches: ['codex/private-agent-image-20261211']
+    paths: ['.github/workflows/private-agent-image.yml']
+permissions:
+  contents: read
+concurrency:
+  group: private-agent-synology-0.3.0-dev
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_REPO: tro9n4ik/md-next
+      TAG: private-agent-synology-0.3.0-dev
+      IMAGE: md-next-private-agent:synology-0.3.0-dev
+      INPUT_SHA: 98de6a9287cdeec55c709d7ee85a4132e4b59968646539c6c60ec9548a6f40f7
+      AGENT_SHA: 87b2354e6dd58253238d55f44676b4d6c68a9d2dce6fb1b1b9225c4a09429bc1
+      FRPC_SHA: 522352244a4872beaa0ad6fa136c8cc8d2e993e72bcf49f9c8a1d9683770d80e
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: fe0b455d11c758d3adf745b13e8de84ad6ef2c37
+          persist-credentials: false
+      - name: Получить проверенные бинарники без персональных данных
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" = true
+          mkdir "$RUNNER_TEMP/agent-input"
+          gh release download "$TAG" --pattern private-agent-build-input.tar.gz --dir "$RUNNER_TEMP/agent-input"
+          echo "$INPUT_SHA  $RUNNER_TEMP/agent-input/private-agent-build-input.tar.gz" | sha256sum -c -
+      - name: Проверить состав и подготовить чистый контекст
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,tarfile
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TEMP'])
+          context=root/'agent-context';context.mkdir()
+          allowed={'private-agent','frpc','LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go','IMAGE-PROVENANCE.json'}
+          with tarfile.open(root/'agent-input/private-agent-build-input.tar.gz','r:gz') as archive:
+              members=archive.getmembers()
+              assert len(members)==len(allowed) and {m.name for m in members}==allowed
+              for member in members:
+                  assert member.isfile() and member.size<=64*1024*1024
+                  path=context/member.name
+                  path.write_bytes(archive.extractfile(member).read())
+                  path.chmod(0o755 if member.name in {'private-agent','frpc'} else 0o644)
+          for name,key in [('private-agent','AGENT_SHA'),('frpc','FRPC_SHA')]:
+              assert hashlib.sha256((context/name).read_bytes()).hexdigest()==os.environ[key]
+          provenance=json.loads((context/'IMAGE-PROVENANCE.json').read_text())
+          assert provenance['includes_personal_configuration'] is False
+          assert provenance['includes_runtime_management_state'] is False
+          print('Проверены два неизменённых бинарника, лицензии и открытые метаданные.')
+          PY
+          cp experimental/private-network-agent/Dockerfile "$RUNNER_TEMP/agent-context/Dockerfile"
+          cat >> "$RUNNER_TEMP/agent-context/Dockerfile" <<'DOCKER'
+          COPY LICENSE-MD-Next LICENSE-FRP LICENSE-Go /usr/share/licenses/md-next-private/
+          COPY IMAGE-PROVENANCE.json /usr/share/md-next-private/BUILD.json
+          DOCKER
+      - name: Упаковать один образ без перекомпиляции агента
+        run: |
+          set -euo pipefail
+          docker build --network=none --platform=linux/amd64 \
+            --label org.opencontainers.image.title="MD-Next Private Network Agent" \
+            --label org.opencontainers.image.version=0.3.0-dev \
+            --label org.opencontainers.image.source=https://github.com/tro9n4ik/md-next \
+            --label io.mdnext.agent-sha256="$AGENT_SHA" \
+            --label io.mdnext.packager-revision="$GITHUB_SHA" \
+            --tag "$IMAGE" "$RUNNER_TEMP/agent-context"
+          test "$(docker image inspect "$IMAGE" --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
+          test "$(docker image inspect "$IMAGE" --format '{{.Config.User}}')" = 65532:65532
+          test "$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --entrypoint /private-agent "$IMAGE" -version)" = 0.3.0-dev
+          test "$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --entrypoint /usr/local/lib/md-next-private/frpc "$IMAGE" --version)" = 0.72.0
+      - name: Проверить интерфейс и вход в изолированном контейнере
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/empty-config"
+          cid=$(docker run -d --name md-private-release-smoke \
+            --network none --read-only --user 65532:65532 \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --mount "type=bind,src=$RUNNER_TEMP/empty-config,dst=/etc/md-next-private,readonly" \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777 \
+            --tmpfs /var/lib/md-next-agent:rw,noexec,nosuid,nodev,size=16m,uid=65532,gid=65532,mode=0700 \
+            "$IMAGE")
+          trap 'docker rm -f -v "$cid" >/dev/null 2>&1 || true' EXIT
+          pid=$(docker inspect "$cid" --format '{{.State.Pid}}')
+          sudo nsenter --target "$pid" --net -- python3 - "$pid" <<'PY' > "$RUNNER_TEMP/agent-test-results.json"
+          import http.cookiejar,json,re,stat,sys,time,urllib.request,urllib.error
+          from pathlib import Path
+          base='http://127.0.0.1:8080'
+          cookies=http.cookiejar.CookieJar()
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(cookies))
+          for attempt in range(30):
+              try:
+                  response=opener.open(base+'/',timeout=2);break
+              except OSError:
+                  if attempt==29:raise
+                  time.sleep(.2)
+          html=response.read().decode()
+          nonce=re.search(r"'nonce-([^']+)'",response.headers['Content-Security-Policy']).group(1)
+          expected=Path('experimental/private-network-agent/web.html').read_text()
+          assert html.replace(nonce,'{{nonce}}').replace('\r\n','\n')==expected.replace('\r\n','\n')
+          try:
+              opener.open(base+'/api/status',timeout=2)
+              raise AssertionError('Unauthenticated API unexpectedly allowed')
+          except urllib.error.HTTPError as error:assert error.code==401
+          password_file=Path('/proc')/sys.argv[1]/'root/var/lib/md-next-agent/ui-password'
+          info=password_file.stat()
+          assert stat.S_IMODE(info.st_mode)==0o600 and info.st_uid==65532
+          password=password_file.read_text().strip()
+          request=urllib.request.Request(base+'/api/login',data=json.dumps({'password':password}).encode(),
+              headers={'Origin':base,'Content-Type':'application/json'},method='POST')
+          with opener.open(request,timeout=2) as response:
+              assert response.status==200
+              csrf=json.load(response)['csrf']
+          with opener.open(base+'/api/status',timeout=2) as response:
+              assert response.status==200 and isinstance(json.load(response),dict)
+          request=urllib.request.Request(base+'/api/validate',data=b'{"unknown":true}',
+              headers={'Origin':base,'Content-Type':'application/json','X-CSRF-Token':csrf},method='POST')
+          try:
+              opener.open(request,timeout=2)
+              raise AssertionError('Invalid configuration unexpectedly accepted')
+          except urllib.error.HTTPError as error:assert error.code==400
+          print(json.dumps({'platform':'linux/amd64','agent_version':'0.3.0-dev','frpc_version':'0.72.0',
+              'unchanged_binaries':True,'non_root':True,'read_only_rootfs':True,'capabilities':'ALL dropped',
+              'network':'none','web_matches_main_after_line_ending_normalization':True,
+              'unauthenticated_api_rejected':True,'login_and_authenticated_api':'passed',
+              'invalid_configuration_rejected':True,'password_permissions':'0600 uid 65532',
+              'personal_config_used':False}))
+          PY
+          cat "$RUNNER_TEMP/agent-test-results.json"
+      - name: Подготовить архив Container Manager и инструкции
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/agent-release"
+          docker save --output "$RUNNER_TEMP/agent-release/md-next-private-agent-synology-amd64-image.tar" "$IMAGE"
+          docker image inspect "$IMAGE" > "$RUNNER_TEMP/agent-image-inspect.json"
+          python3 - <<'PY'
+          import hashlib,io,json,os,tarfile,zipfile
+          from pathlib import Path,PurePosixPath
+          root=Path(os.environ['RUNNER_TEMP']);out=root/'agent-release';context=root/'agent-context'
+          archive_path=out/'md-next-private-agent-synology-amd64-image.tar'
+          expected={'private-agent':os.environ['AGENT_SHA'],'usr/local/lib/md-next-private/frpc':os.environ['FRPC_SHA']}
+          metadata={'usr/share/licenses/md-next-private/'+name for name in ('LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go')}
+          metadata.add('usr/share/md-next-private/BUILD.json')
+          allowed=set(expected)|metadata
+          directories={'.','etc','etc/md-next-private','var','var/lib','var/lib/md-next-agent','tmp'}
+          for name in allowed:
+              directories.update(str(p) for p in PurePosixPath(name).parents)
+          seen={}
+          with tarfile.open(archive_path) as archive:
+              manifests=json.load(archive.extractfile('manifest.json'))
+              assert len(manifests)==1 and manifests[0]['RepoTags']==[os.environ['IMAGE']]
+              manifest=manifests[0]
+              image_config=archive.extractfile(manifest['Config']).read()
+              image_id='sha256:'+hashlib.sha256(image_config).hexdigest()
+              config=json.loads(image_config)
+              assert config['os']=='linux' and config['architecture']=='amd64' and config['config']['User']=='65532:65532'
+              assert not config['config'].get('Env')
+              for layer_name in manifest['Layers']:
+                  layer=archive.extractfile(layer_name).read()
+                  with tarfile.open(fileobj=io.BytesIO(layer),mode='r:*') as contents:
+                      for member in contents:
+                          name=PurePosixPath(member.name).as_posix()
+                          assert not PurePosixPath(name).is_absolute() and '..' not in PurePosixPath(name).parts
+                          if member.isdir():
+                              assert name.rstrip('/') in directories
+                              continue
+                          assert member.isfile() and name in allowed
+                          seen[name]=contents.extractfile(member).read()
+              assert set(seen)==allowed
+              for name,digest in expected.items():assert hashlib.sha256(seen[name]).hexdigest()==digest
+          info=json.loads((root/'agent-image-inspect.json').read_text())[0]
+          assert info['Id']==image_id
+          provenance=json.loads((context/'IMAGE-PROVENANCE.json').read_text())
+          provenance['release_image_id']=image_id
+          provenance['packager_commit']=os.environ['GITHUB_SHA']
+          provenance['docker_version']=os.popen('docker --version').read().strip()
+          (out/'IMAGE-PROVENANCE.json').write_text(json.dumps(provenance,indent=2),encoding='utf-8')
+          (out/'TEST-RESULTS.json').write_bytes((root/'agent-test-results.json').read_bytes())
+          (out/'compose.synology.yaml').write_bytes(Path('experimental/private-network-agent/compose.synology.yaml').read_bytes())
+          for name in ('LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go'):(out/name).write_bytes((context/name).read_bytes())
+          (out/'README.ru.md').write_text("""# Домашний агент Synology 0.3.0-dev (AMD64)
+
+          Готовый образ для Synology/XPEnology x86-64. FRP 0.72.0.
+          Использованы неизменённые бинарники действующей установки. Код не перекомпилирован.
+          Чистый образ не содержит старых слоёв, конфигов, сертификатов, ключей и пароля интерфейса.
+
+          ## Установка
+          1. Распакуйте ZIP в отдельную папку проекта на NAS.
+          2. Container Manager -> Образ -> Добавить -> Из файла:
+             выберите md-next-private-agent-synology-amd64-image.tar.
+          3. Имя импортированного образа: md-next-private-agent:synology-0.3.0-dev.
+          4. Для новой установки создайте рядом папки config и management.
+             Владелец обеих папок: 65532:65532, права: 700.
+          5. Container Manager -> Проект -> Создать: используйте compose.synology.yaml.
+             В нём указан LAN-IP 192.168.1.102 и порт 18080; замените IP, если адрес NAS другой.
+          6. Откройте http://LAN-IP-NAS:18080/. Пароль первого запуска находится в management/ui-password.
+             Это отдельный пароль агента, не пароль DSM.
+          7. Загрузите персональный JSON-комплект из раздела приватных сетей вашей панели.
+
+          ## Обновление существующей установки
+          Сохраните исходные каталоги config и management и их подключения.
+          Не удаляйте management: там находятся пароль интерфейса, ключи и текущая конфигурация.
+          Этот комплект сам по себе работающий контейнер не заменяет.
+
+          ## Проверки и ограничения
+          Сверьте SHA-256 по SHA256SUMS. Состав и проверки записаны в IMAGE-PROVENANCE.json и TEST-RESULTS.json.
+          В образе только агент, официальный frpc, лицензии и открытые метаданные.
+          Приватные ключи, настройки панели и каталог management не входят в дистрибутив.
+          Требуются серверная сторона приватных сетей и действующий персональный комплект.
+          Экспериментальная версия: проверена только Synology/XPEnology x86-64.
+          Не публикуйте порт 18080 в интернет.
+          """.replace('\n          ','\n'),encoding='utf-8')
+          files=sorted(p for p in out.iterdir() if p.is_file())
+          manifest=''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.name+'\n' for p in files)
+          (out/'SHA256SUMS').write_text(manifest,encoding='ascii')
+          bundle=out/'md-next-private-agent-synology-amd64.zip'
+          with zipfile.ZipFile(bundle,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as archive:
+              for path in sorted(out.iterdir()):
+                  if path!=bundle and path.is_file():archive.write(path,arcname=path.name)
+          (out/'SHA256SUMS').write_text(manifest+hashlib.sha256(bundle.read_bytes()).hexdigest()+'  '+bundle.name+'\n',encoding='ascii')
+          print(json.dumps({'image_id':image_id,'archive_sha256':hashlib.sha256(archive_path.read_bytes()).hexdigest(),
+              'files':[p.name for p in sorted(out.iterdir())]}))
+          PY
+      - name: Сохранить результат в черновике до проверки Synology
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" = true
+          gh release upload "$TAG" "$RUNNER_TEMP/agent-release/"*
+          echo 'Архивы готовы. Релиз остаётся черновиком до проверки импорта на Synology.'
