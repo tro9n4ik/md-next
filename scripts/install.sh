@@ -366,6 +366,9 @@ remove_installation() {
     exit 0
   fi
 
+  if [ -f /usr/local/lib/md-next/private-network-setup.py ]; then
+    /usr/bin/python3 /usr/local/lib/md-next/private-network-setup.py uninstall || { echo "Не удалось безопасно остановить приватную сеть. Удаление прервано."; return 1; }
+  fi
   systemctl disable --now md-next-cache-clean.timer md-next-cache-clean.service 2>/dev/null || true
   rm -f /etc/systemd/system/md-next-cache-clean.timer /etc/systemd/system/md-next-cache-clean.service
   systemctl disable --now md-next-backend md-next-mtproto.service 2>/dev/null || true

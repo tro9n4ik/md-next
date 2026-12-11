@@ -25,6 +25,8 @@ from app.services.crypto import decrypt_secret
 from app.services.events import log_event
 from app.services.profiles import enabled_profile_kinds
 from app.services.subscription_routes import expand_profiles,profile_email
+from app.services import privileges
+from app.services.private_access import setup as setup_contract
 
 STATE=Path('/var/lib/md-next-private-access')
 lock=asyncio.Lock()
@@ -75,6 +77,45 @@ def read_management():
     try:return json.loads((STATE/'management.json').read_text('utf-8'))
     except FileNotFoundError:return {}
 
+
+class SetupRequest(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    name:str=Field(min_length=1,max_length=80)
+    agent_address:str=Field(max_length=45)
+    resource_name:str=Field(min_length=1,max_length=80)
+    local_address:str=Field(max_length=45)
+    local_port:int=Field(ge=1,le=65535)
+    scheme:Literal['http','https']='http'
+
+
+async def setup_call(operation,**fields):
+    try:
+        if not privileges.enabled():raise RuntimeError()
+        code,output,_=await privileges.call(operation,timeout=25,**fields)
+        result=json.loads(output)
+        if code:
+            key=result.get('code','PNA_INTERNAL')
+            if key not in setup_contract.MESSAGES:key='PNA_INTERNAL'
+            raise HTTPException(409,setup_contract.MESSAGES[key]+' ['+key+']')
+        return result
+    except HTTPException:raise
+    except Exception:raise HTTPException(503,setup_contract.MESSAGES['PNA_INTERNAL']+' [PNA_INTERNAL]') from None
+
+
+@router.get('/setup',dependencies=[Depends(require_feature)])
+async def setup_status(response:Response):
+    response.headers['Cache-Control']='no-store'
+    return await setup_call('private-setup-status')
+
+
+@router.post('/setup',dependencies=[Depends(require_feature)])
+async def setup_start(body:SetupRequest,response:Response):
+    response.headers['Cache-Control']='no-store'
+    try:parameters=setup_contract.validate(body.model_dump())
+    except setup_contract.SetupError as error:raise HTTPException(422,str(error)) from None
+    async with lock:
+        return await setup_call('private-setup-start',parameters=parameters)
+
 def approved_targets(policy):
     try:
         with closing(sqlite3.connect('file:'+policy['agent_registry']+'?mode=ro',uri=True,timeout=1)) as db:
@@ -98,6 +139,8 @@ async def overview(response:Response,db=Depends(get_db)):
     if not feature['enabled']:return {'enabled':False,'available':False,'resources':[],'clients':[],'agent':None,'revision':0}
     if not (STATE/'access.json').exists():return {'available':False,'resources':[],'clients':[],'agent':None,'revision':0}
     policy=read_policy();metadata=read_management()
+    if policy.get('managed_setup') and not metadata.get('bundle_encrypted'):
+        return {'enabled':True,'available':False,'resources':[],'clients':[],'agent':None,'revision':0}
     clients=list((await db.execute(select(Client).order_by(Client.name,Client.id))).scalars())
     profiles=list((await db.execute(select(ClientProfile))).scalars());kinds=await enabled_profile_kinds(db)
     eligible={p.client_id for p in profiles if p.kind in kinds and p.kind.startswith('vless_') and p.is_enabled and p.uuid}
@@ -112,7 +155,8 @@ async def overview(response:Response,db=Depends(get_db)):
     return {'enabled':True,'available':True,'revision':policy['revision'],
         'agent':{'name':status['name'] if status else 'Домашний агент','online':bool(status and not status['revoked'] and status['last_seen'] and time.time()-status['last_seen']<30),
                  'last_seen':status['last_seen'] if status else None,'version':status['version'] if status else None,
-                 'ui_url':metadata.get('ui_url'),'expires_at':metadata.get('expires_at'),'recovery_available':bool(metadata.get('bundle_encrypted'))},
+                 'ui_url':metadata.get('ui_url'),'expires_at':metadata.get('expires_at'),'recovery_available':bool(metadata.get('bundle_encrypted')),
+                 'ui_password_available':bool(metadata.get('ui_password_encrypted'))},
         'resources':[{'id':r['id'],'name':r.get('name') or 'Локальный ресурс','domain':r['domain'],'address':r['virtual_ip'],
                       'port':r['public_port'],'scheme':r.get('scheme','http'),'local_address':r.get('local_address'),
                       'local_port':r.get('local_port'),'pending_approval':bool(r.get('local_address') and (r['local_address'],r['local_port']) not in approved),
