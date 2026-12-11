@@ -1,0 +1,537 @@
+#!/usr/bin/python3
+"""Finite root-owned first setup. Never receives keys, paths or executable names from HTTP."""
+import argparse
+from contextlib import contextmanager,closing
+try:
+    import fcntl
+except ImportError:
+    fcntl=None
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import shutil
+import socket
+import sqlite3
+import ssl
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+import uuid
+
+ROOT=Path('/opt/md-next')
+LIB=Path('/usr/local/lib/md-next')
+STATE=Path('/var/lib/md-next/private-setup')
+ACCESS=Path('/var/lib/md-next-private-access')
+RELAY=Path('/etc/md-next-private-relay')
+BINARY=LIB/'private-network/frps'
+UNITS=Path('/etc/systemd/system')
+DB=Path('/var/lib/md-next/data/md_next.db')
+NAMES=('md-next-private-gateway','md-next-private-control','md-next-private-relay','md-next-private-network')
+USERS=('md-private-control','md-private-frp','md-private-relay')
+GROUPS=('md-private-data','md-private-server')
+INPUT_CHAIN='MDNEXT_PNET_IN'
+OUTPUT_CHAIN='MDNEXT_PNET_OUT'
+
+
+def schema():
+    source=Path(__file__).with_name('private-network-schema.py')
+    if not source.exists():source=Path(__file__).resolve().parents[1]/'backend/app/services/private_access/setup.py'
+    spec=importlib.util.spec_from_file_location('private_network_schema',source)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module
+
+
+contract=schema()
+Error=contract.SetupError
+
+
+def run(*args,check=True,timeout=45):
+    result=subprocess.run(list(map(str,args)),capture_output=True,text=True,timeout=timeout,
+        env={'PATH':'/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'})
+    if check and result.returncode:raise Error('PNA_SERVICES')
+    return result
+
+
+def private_state():
+    if any(p.is_symlink() for p in (STATE,*STATE.parents)):raise Error('PNA_OCCUPIED')
+    STATE.mkdir(parents=True,mode=0o700,exist_ok=True)
+    info=STATE.stat()
+    if info.st_uid!=0 or info.st_mode&0o077:raise Error('PNA_OCCUPIED')
+
+
+def write(path,value,mode=0o600,uid=0,gid=0):
+    if any(p.is_symlink() for p in (path,*path.parents)):raise Error('PNA_OCCUPIED')
+    data=value if isinstance(value,bytes) else json.dumps(value,ensure_ascii=False).encode()
+    fd,temporary=tempfile.mkstemp(prefix='.private-',dir=path.parent)
+    try:
+        view=memoryview(data)
+        while view:view=view[os.write(fd,view):]
+        os.fchmod(fd,mode)
+        if os.name=='posix':os.fchown(fd,uid,gid)
+        os.fsync(fd)
+        os.replace(temporary,path)
+        directory=os.open(path.parent,os.O_RDONLY|getattr(os,'O_DIRECTORY',0))
+        try:os.fsync(directory)
+        finally:os.close(directory)
+    finally:os.close(fd);Path(temporary).unlink(missing_ok=True)
+
+
+def read(path):
+    if path.is_symlink():raise Error('PNA_OCCUPIED')
+    return json.loads(path.read_text('utf-8'))
+
+
+@contextmanager
+def locked(path,*,blocking=False):
+    fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        info=os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o077:raise Error('PNA_OCCUPIED')
+        try:fcntl.flock(fd,fcntl.LOCK_EX|(0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:raise Error('PNA_BUSY') from None
+        yield
+    finally:os.close(fd)
+
+
+def unit_name(manifest):return 'md-next-private-setup-'+manifest['id']+'.service'
+
+
+def status():
+    private_state()
+    if not (STATE/'manifest.json').exists():
+        return {'phase':'configured' if (ACCESS/'access.json').exists() else 'idle','configured':(ACCESS/'access.json').exists(),
+            'message':'Существующая приватная сеть сохранена.' if (ACCESS/'access.json').exists() else 'Подготовьте сервер и получите конфиг для своего NAS.'}
+    manifest=read(STATE/'manifest.json')
+    try:data=read(STATE/'job.json')
+    except (FileNotFoundError,ValueError):data={'phase':'error','error_code':'PNA_INTERRUPTED','message':contract.MESSAGES['PNA_INTERRUPTED']}
+    data={key:data[key] for key in ('phase','stage','message','error_code','updated_at') if key in data}
+    data['configured']=bool(manifest.get('ready') and (ACCESS/'access.json').is_file() and (ACCESS/'management.json').is_file())
+    data['parameters']=contract.validate(manifest['parameters'])
+    if data['configured']:data.update(phase='ready',stage='ready',message=contract.STAGES['ready'])
+    elif data.get('phase')=='working':
+        active=run('systemctl','is-active',unit_name(manifest),check=False,timeout=5)
+        if active.stdout.strip() not in ('active','activating','reloading','deactivating') and time.time()-data.get('updated_at',0)>60:
+            data.update(phase='error',error_code='PNA_INTERRUPTED',message=contract.MESSAGES['PNA_INTERRUPTED'])
+    return data
+
+
+def stage(name):write(STATE/'job.json',{'phase':'working','stage':name,'message':contract.STAGES[name],'updated_at':time.time()})
+
+
+def start(parameters):
+    parameters=contract.validate(parameters);private_state()
+    with locked(STATE/'control.lock'):
+        if (STATE/'manifest.json').exists():
+            manifest=read(STATE/'manifest.json')
+            if manifest['parameters']!=parameters:raise Error('PNA_BINDING')
+            if manifest.get('ready'):return status()
+            active=run('systemctl','is-active',unit_name(manifest),check=False,timeout=5)
+            if active.stdout.strip() in ('active','activating','reloading','deactivating'):raise Error('PNA_BUSY')
+        else:
+            if (ACCESS/'access.json').exists():raise Error('PNA_OCCUPIED')
+            manifest={'id':uuid.uuid4().hex,'parameters':parameters,'ready':False,'units':{}}
+            write(STATE/'manifest.json',manifest)
+        stage('preflight')
+        result=run('systemd-run','--quiet','--collect','--unit='+unit_name(manifest),
+            '--property=RuntimeMaxSec=900','--property=KillMode=control-group',
+            ROOT/'backend/venv/bin/python','-I',LIB/'private-network-setup.py','worker',check=False,timeout=15)
+        if result.returncode:
+            write(STATE/'job.json',{'phase':'error','stage':'preflight','message':contract.MESSAGES['PNA_INTERNAL'],'error_code':'PNA_INTERNAL'})
+            raise Error('PNA_INTERNAL')
+        return status()
+
+
+def owns(path,identity):
+    marker=path/'.md-next-private-owner'
+    return not path.is_symlink() and marker.is_file() and not marker.is_symlink() and marker.stat().st_uid==0 and marker.read_text()==identity
+
+
+def claim(path,identity):
+    if path.exists():
+        if not owns(path,identity):raise Error('PNA_OCCUPIED')
+        return
+    if any(p.is_symlink() for p in path.parents):raise Error('PNA_OCCUPIED')
+    path.mkdir(mode=0o700)
+    write(path/'.md-next-private-owner',identity.encode())
+
+
+def feature_enabled():
+    try:
+        with closing(sqlite3.connect(DB.as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
+            row=db.execute("SELECT value FROM settings WHERE key='private_networks.enabled'").fetchone()
+        return bool(row and row[0]=='true')
+    except sqlite3.Error:raise Error('PNA_DISABLED') from None
+
+
+def available_ports():
+    for port in (contract.CONTROL_PORT,contract.RELAY_PORT,contract.GATEWAY_PORT,*contract.RESOURCE_PORTS):
+        try:
+            with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as candidate:candidate.bind(('0.0.0.0',port))
+        except OSError:raise Error('PNA_PORTS') from None
+
+
+def get(url,limit=128*1024*1024):
+    request=urllib.request.Request(url,headers={'User-Agent':'MDNext-private-setup'})
+    with urllib.request.urlopen(request,timeout=60) as response:
+        data=response.read(limit+1)
+    if len(data)>limit:raise Error('PNA_DOWNLOAD')
+    return data
+
+
+def install_frp(manifest):
+    BINARY.parent.chmod(0o755)
+    if manifest.get('frps_sha256'):
+        if BINARY.is_symlink() or not BINARY.is_file() or hashlib.sha256(BINARY.read_bytes()).hexdigest()!=manifest['frps_sha256']:raise Error('PNA_OCCUPIED')
+        return
+    try:
+        arch={'x86_64':'amd64','aarch64':'arm64','arm64':'arm64'}[platform.machine().lower()]
+        release=json.loads(get('https://api.github.com/repos/fatedier/frp/releases/tags/v0.72.0',2*1024*1024))
+        name='frp_0.72.0_linux_'+arch+'.tar.gz'
+        asset=next(item for item in release['assets'] if item['name']==name)
+        url='https://github.com/fatedier/frp/releases/download/v0.72.0/'+name
+        if asset['browser_download_url']!=url:raise ValueError()
+        digest=asset.get('digest','')
+        if not re.fullmatch('sha256:[a-f0-9]{64}',digest):raise ValueError()
+        blob=get(url)
+        if 'sha256:'+hashlib.sha256(blob).hexdigest()!=digest:raise ValueError()
+        with tarfile.open(fileobj=io.BytesIO(blob),mode='r:gz') as archive:
+            member=archive.getmember('frp_0.72.0_linux_'+arch+'/frps')
+            if not member.isfile() or member.size>128*1024*1024:raise ValueError()
+            binary=archive.extractfile(member).read()
+        if not binary.startswith(b'\x7fELF'):raise ValueError()
+        write(BINARY,binary,0o755)
+        write(STATE/'frp.tar.gz',blob)
+        manifest['frps_sha256']=hashlib.sha256(binary).hexdigest()
+        write(STATE/'manifest.json',manifest)
+    except Error:raise
+    except Exception:raise Error('PNA_DOWNLOAD') from None
+    if run(BINARY,'--version').stdout.strip()!='0.72.0':raise Error('PNA_DOWNLOAD')
+
+
+def accounts(manifest):
+    import pwd,grp
+    if not manifest.get('accounts_claimed'):
+        for name in USERS:
+            try:pwd.getpwnam(name)
+            except KeyError:continue
+            raise Error('PNA_OCCUPIED')
+        for name in GROUPS:
+            try:grp.getgrnam(name)
+            except KeyError:continue
+            raise Error('PNA_OCCUPIED')
+        manifest['accounts_claimed']=True;write(STATE/'manifest.json',manifest)
+    for name in GROUPS:
+        try:grp.getgrnam(name)
+        except KeyError:run('groupadd','--system',name)
+    for name in USERS:
+        try:account=pwd.getpwnam(name)
+        except KeyError:
+            run('useradd','--system','--gid','md-private-server' if name=='md-private-frp' else 'md-private-data',
+                '--home-dir','/nonexistent','--shell','/usr/sbin/nologin',name)
+            account=pwd.getpwnam(name)
+        if account.pw_uid==0 or account.pw_shell!='/usr/sbin/nologin' or account.pw_dir!='/nonexistent':raise Error('PNA_OCCUPIED')
+    return {name:pwd.getpwnam(name).pw_uid for name in USERS},grp.getgrnam('md-private-data').gr_gid,grp.getgrnam('md-private-server').gr_gid,pwd.getpwnam('md-next').pw_uid
+
+
+def material(manifest,primary):
+    folder=STATE/'bundle'
+    if folder.exists():
+        if not manifest.get('credentials_started'):raise Error('PNA_OCCUPIED')
+        if not (folder/'server/control.json').is_file() or not (folder/'agent/agent.json').is_file():raise Error('PNA_OCCUPIED')
+        return folder
+    from app.services.private_access.bootstrap import prepare
+    parameters=manifest['parameters']
+    manifest['credentials_started']=True;write(STATE/'manifest.json',manifest)
+    pending=STATE/'bundle-pending'
+    if pending.exists():
+        if pending.is_symlink():raise Error('PNA_OCCUPIED')
+        shutil.rmtree(pending)
+    prepare(pending,primary_url=primary,targets=[{'domain':'device-1.private.invalid','address':parameters['local_address'],
+        'port':parameters['local_port'],'protocol':parameters['scheme']}])
+    with closing(sqlite3.connect(pending/'server/registry.db')) as database:
+        database.execute('UPDATE agents SET name=?',(parameters['name'],));database.commit()
+    pending.rename(folder)
+    return folder
+
+
+def unit_files():
+    network='''[Unit]
+Description=MD-Next private network isolation
+After=network-online.target
+Before=md-next-private-relay.service md-next-private-control.service md-next-private-gateway.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 {lib}/private-network-setup.py firewall
+ExecStop=/usr/bin/python3 {lib}/private-network-setup.py firewall-remove
+UMask=0077
+[Install]
+WantedBy=multi-user.target
+'''.format(lib=LIB)
+    result={'md-next-private-network':network}
+    for name,user,group,command,writable in (
+        ('md-next-private-relay','md-private-frp','md-private-server',str(BINARY)+' -c '+str(RELAY/'frps.json'),''),
+        ('md-next-private-control','md-private-control','md-private-server',
+         str(ROOT/'backend/venv/bin/python')+' -I -c "import sys;sys.path.insert(0,\''+str(ROOT/'backend')+'\');from app.services.private_access.control import main;main()" --config '+str(RELAY/'control.json'),str(ACCESS/'registry')),
+        ('md-next-private-gateway','md-private-relay','md-private-data',
+         str(ROOT/'backend/venv/bin/python')+' -I -c "import sys;sys.path.insert(0,\''+str(ROOT/'backend')+'\');from app.services.private_access.gateway import main;main()" --config '+str(ACCESS/'access.json'),'')):
+        result[name]='''[Unit]
+Description=MD-Next private network component
+Wants=network-online.target
+Requires=md-next-private-network.service
+After=network-online.target md-next-private-network.service
+[Service]
+User={user}
+Group={group}
+SupplementaryGroups={supplementary}
+WorkingDirectory={backend}
+ExecStart={command}
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+UMask=0027
+Environment=PYTHONDONTWRITEBYTECODE=1
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+{writable}
+[Install]
+WantedBy=multi-user.target
+'''.format(user=user,group=group,supplementary='md-private-data' if user=='md-private-control' else '',backend=ROOT/'backend',command=command,writable='ReadWritePaths='+writable if writable else '')
+    return result
+
+
+def expected_rules(uid):
+    return {INPUT_CHAIN:[['-p','tcp','--dport',str(port),'-j','ACCEPT'] for port in (contract.CONTROL_PORT,contract.RELAY_PORT)],
+        OUTPUT_CHAIN:[['-d','127.0.0.1/32','-p','tcp','--dport','18000:18063','-m','owner','!','--uid-owner',str(uid),'-j','DROP']]}
+
+
+def normalized(tokens):
+    result=[];i=0
+    while i<len(tokens):
+        if tokens[i:i+2]==['-m','tcp']:i+=2;continue
+        result.append(tokens[i]);i+=1
+    return result
+
+
+def chain_rules(chain):
+    result=run('/usr/sbin/iptables','-w','5','-S',chain,check=False)
+    if result.returncode:
+        # A foreign/incompatible chain must never be treated as absent.
+        if any(text in result.stderr for text in ('No chain/target/match','does not exist','No such file or directory')):return None
+        raise Error('PNA_FIREWALL')
+    lines=[shlex.split(line) for line in result.stdout.splitlines() if line.strip()]
+    if not lines or lines[0]!=['-N',chain] or any(line[:2]!=['-A',chain] for line in lines[1:]):raise Error('PNA_FIREWALL')
+    return [normalized(line[2:]) for line in lines[1:]]
+
+
+def firewall(*,remove=False):
+    import pwd
+    private_state();manifest=read(STATE/'manifest.json')
+    with locked(STATE/'firewall.lock',blocking=True):
+        rules=expected_rules(pwd.getpwnam('md-private-relay').pw_uid)
+        marker=STATE/'firewall-owned.json'
+        owned=marker.exists() and read(marker).get('id')==manifest['id']
+        current={chain:chain_rules(chain) for chain in rules}
+        if not owned:
+            if remove:return
+            if any(value is not None for value in current.values()):raise Error('PNA_FIREWALL')
+            write(marker,{'id':manifest['id']})
+        for chain,values in current.items():
+            if values is not None and any(rule not in [normalized(r) for r in rules[chain]] for rule in values):raise Error('PNA_FIREWALL')
+        for chain,parent in ((OUTPUT_CHAIN,'OUTPUT'),(INPUT_CHAIN,'INPUT')):
+            if remove:
+                while run('/usr/sbin/iptables','-w','5','-C',parent,'-j',chain,check=False).returncode==0:
+                    run('/usr/sbin/iptables','-w','5','-D',parent,'-j',chain)
+                if current[chain] is not None:
+                    run('/usr/sbin/iptables','-w','5','-F',chain);run('/usr/sbin/iptables','-w','5','-X',chain)
+            else:
+                if current[chain] is None:run('/usr/sbin/iptables','-w','5','-N',chain)
+                for rule in rules[chain]:
+                    if run('/usr/sbin/iptables','-w','5','-C',chain,*rule,check=False).returncode:run('/usr/sbin/iptables','-w','5','-A',chain,*rule)
+                if run('/usr/sbin/iptables','-w','5','-C',parent,'-j',chain,check=False).returncode:run('/usr/sbin/iptables','-w','5','-I',parent,'1','-j',chain)
+
+
+def stop_owned(manifest,*,disable=False):
+    for name in NAMES:
+        path=UNITS/(name+'.service')
+        if name not in manifest.get('units',{}) or not path.exists():continue
+        if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=manifest['units'][name]:raise Error('PNA_OCCUPIED')
+        run('systemctl','disable','--now',name,check=False) if disable else run('systemctl','stop',name,check=False)
+
+
+def prepare_services(manifest,folder,primary):
+    if shutil.which('setfacl') is None:
+        result=run('apt-get','-o','DPkg::Lock::Timeout=90','install','-y','--no-install-recommends','acl',check=False,timeout=180)
+        if result.returncode or shutil.which('setfacl') is None:raise Error('PNA_PERMISSIONS')
+    users,data_gid,server_gid,api_uid=accounts(manifest)
+    os.chown(RELAY,0,server_gid);RELAY.chmod(0o750)
+    os.chown(ACCESS,0,data_gid);ACCESS.chmod(0o3750)
+    run('setfacl','-m','u:'+str(api_uid)+':rwx,g::rx,m::rwx',ACCESS)
+    registry=ACCESS/'registry'
+    if not registry.exists():registry.mkdir(mode=0o750)
+    if registry.is_symlink():raise Error('PNA_OCCUPIED')
+    os.chown(registry,users['md-private-control'],data_gid);registry.chmod(0o750)
+    run('setfacl','-m','u:'+str(api_uid)+':rx,d:u:'+str(api_uid)+':rx',registry)
+    for user in ('md-private-control','md-private-relay'):
+        uid=users[user]
+        run('setfacl','-m','u:'+str(uid)+':rx,d:u:'+str(uid)+':rx',DB.parent)
+        for suffix in ('','-wal','-shm'):
+            path=Path(str(DB)+suffix)
+            if path.exists():run('setfacl','-m','u:'+str(uid)+':r',path)
+    agent=contract.agent_bundle(folder)
+    registry_db=registry/'agents.db'
+    if not registry_db.exists():write(registry_db,(folder/'server/registry.db').read_bytes(),0o640,users['md-private-control'],data_gid)
+    # Preserve enrolled identity, credentials and heartbeat state across retries.
+    with closing(sqlite3.connect(registry_db.as_uri()+'?mode=ro',uri=True)) as db:
+        row=db.execute('SELECT id FROM agents').fetchall()
+        if row!=[(agent['config']['agent_id'],)]:raise Error('PNA_OCCUPIED')
+    relay=read(folder/'server/frps.json')
+    relay['allowPorts']=[{'single':port} for port in contract.RESOURCE_PORTS];relay['maxPortsPerClient']=len(contract.RESOURCE_PORTS)
+    for key in ('certFile','keyFile','trustedCaFile'):
+        relay['transport']['tls'][key]=str(RELAY/Path(relay['transport']['tls'][key]).name)
+    control=read(folder/'server/control.json')
+    control.update(registry=str(registry_db),certificate=str(RELAY/'server.pem'),private_key=str(RELAY/'server.key'),agent_ca=str(RELAY/'ca.pem'),resource_policy=str(ACCESS/'access.json'))
+    for name in ('server.pem','server.key','ca.pem'):write(RELAY/name,(folder/'server'/name).read_bytes(),0o640,0,server_gid)
+    write(RELAY/'frps.json',relay,0o640,0,server_gid);write(RELAY/'control.json',control,0o640,0,server_gid)
+    policy=contract.policies(manifest['parameters'],agent,database=DB,registry=registry_db)
+    if (ACCESS/'access.json').exists():
+        previous=read(ACCESS/'access.json')
+        if previous.get('agent_id')!=agent['config']['agent_id'] or previous.get('principals'):raise Error('PNA_OCCUPIED')
+    write(ACCESS/'access.json',policy,0o640,api_uid,data_gid)
+    for name,value in unit_files().items():
+        path=UNITS/(name+'.service')
+        if path.exists() and (name not in manifest['units'] or hashlib.sha256(path.read_bytes()).hexdigest()!=manifest['units'][name]):raise Error('PNA_OCCUPIED')
+        manifest['units'][name]=hashlib.sha256(value.encode()).hexdigest();write(STATE/'manifest.json',manifest)
+        write(path,value.encode(),0o644)
+    return agent,api_uid,data_gid
+
+
+def repair_permissions():
+    """Reapply narrow ACLs after an update resets database modes; no service restart."""
+    if not (STATE/'manifest.json').exists():return
+    private_state();manifest=read(STATE/'manifest.json')
+    if not manifest.get('ready'):return
+    import pwd
+    for name in ('md-private-control','md-private-relay'):
+        uid=pwd.getpwnam(name).pw_uid
+        run('setfacl','-m','u:'+str(uid)+':rx,d:u:'+str(uid)+':rx',DB.parent)
+        for suffix in ('','-wal','-shm'):
+            path=Path(str(DB)+suffix)
+            if path.exists():run('setfacl','-m','u:'+str(uid)+':r',path)
+
+
+def verify_services(folder,primary):
+    # TLS handshake only: do not fake a NAS heartbeat/online status.
+    from urllib.parse import urlsplit
+    context=ssl.create_default_context(cafile=str(folder/'agent/ca.pem'))
+    context.load_cert_chain(folder/'agent/agent.pem',folder/'agent/agent.key')
+    deadline=time.monotonic()+30
+    while time.monotonic()<deadline:
+        try:
+            if any(run('systemctl','is-active','--quiet',name,check=False).returncode for name in NAMES):raise OSError()
+            with socket.create_connection(('127.0.0.1',contract.CONTROL_PORT),timeout=2) as connection:
+                with context.wrap_socket(connection,server_hostname=urlsplit(primary).hostname):return
+        except (OSError,ssl.SSLError):time.sleep(0.5)
+    raise Error('PNA_SERVICES')
+
+
+def worker():
+    private_state();manifest=read(STATE/'manifest.json')
+    try:
+        with locked(STATE.parent/'maintenance.lock'):
+            try:
+                stage('preflight')
+                from dotenv import dotenv_values
+                environment=dotenv_values(ROOT/'backend/.env',interpolate=False)
+                if environment.get('MDNEXT_MIGRATION_STAGING')=='1' or not feature_enabled():raise Error('PNA_DISABLED')
+                primary=contract.primary_url(environment.get('PANEL_PUBLIC_URL',''))
+                secret=environment.get('JWT_SECRET_KEY')
+                if not secret:raise Error('PNA_DOMAIN')
+                binding=hashlib.sha256((primary+'\0'+secret).encode()).hexdigest()
+                if manifest.get('binding') and manifest['binding']!=binding:raise Error('PNA_BINDING')
+                manifest['binding']=binding;write(STATE/'manifest.json',manifest)
+                if manifest.get('ready'):return
+                stop_owned(manifest)
+                for path in (ACCESS,RELAY,BINARY.parent):claim(path,manifest['id'])
+                for name in NAMES:
+                    if (UNITS/(name+'.service')).exists() and name not in manifest['units']:raise Error('PNA_OCCUPIED')
+                available_ports()
+                stage('download');install_frp(manifest)
+                stage('credentials');folder=material(manifest,primary)
+                stage('permissions');agent,api_uid,data_gid=prepare_services(manifest,folder,primary)
+                stage('services')
+                if not feature_enabled():raise Error('PNA_DISABLED')
+                run('systemctl','daemon-reload')
+                run('systemctl','start','md-next-private-network')
+                for name in reversed(NAMES[:-1]):run('systemctl','start',name)
+                verify_services(folder,primary)
+                from cryptography import x509
+                from app.services.crypto import encrypt_secret
+                certificate=x509.load_pem_x509_certificate((folder/'agent/agent.pem').read_bytes())
+                metadata={'managed_setup':1,'device_management':1,'ui_url':'http://'+manifest['parameters']['agent_address']+':18080',
+                    'expires_at':certificate.not_valid_after_utc.isoformat(),
+                    'bundle_encrypted':encrypt_secret(json.dumps(agent),installation_secret=secret)}
+                if not feature_enabled():raise Error('PNA_DISABLED')
+                run('systemctl','enable',*NAMES)
+                write(ACCESS/'management.json',metadata,0o640,api_uid,data_gid)
+                manifest['ready']=True;write(STATE/'manifest.json',manifest)
+                write(STATE/'job.json',{'phase':'ready','stage':'ready','message':contract.STAGES['ready'],'updated_at':time.time()})
+            except Exception:
+                if not manifest.get('ready'):
+                    stop_owned(manifest,disable=True)
+                raise
+    except Exception as error:
+        code=getattr(error,'code','PNA_INTERNAL')
+        if code not in contract.MESSAGES:code='PNA_INTERNAL'
+        previous=read(STATE/'job.json') if (STATE/'job.json').exists() else {}
+        write(STATE/'job.json',{'phase':'error','stage':previous.get('stage','preflight'),'error_code':code,'message':contract.MESSAGES[code],'updated_at':time.time()})
+        return 1
+    return 0
+
+
+def uninstall():
+    if not STATE.exists() or not (STATE/'manifest.json').exists():return
+    private_state();manifest=read(STATE/'manifest.json')
+    with locked(STATE.parent/'maintenance.lock'):
+        stop_owned(manifest,disable=True)
+        if (STATE/'firewall-owned.json').exists():firewall(remove=True)
+        for name in manifest.get('units',{}):(UNITS/(name+'.service')).unlink(missing_ok=True)
+        run('systemctl','daemon-reload')
+        manifest['ready']=False;write(STATE/'manifest.json',manifest)
+        write(STATE/'job.json',{'phase':'error','error_code':'PNA_OCCUPIED','message':contract.MESSAGES['PNA_OCCUPIED']})
+        # Keys, encrypted recovery data and registry are deliberately retained.
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=('worker','firewall','firewall-remove','uninstall','repair-permissions'))
+    args=parser.parse_args()
+    if fcntl is None or not hasattr(os,'geteuid') or os.geteuid()!=0:raise Error('PNA_PERMISSIONS')
+    if args.action=='worker':
+        sys.path.insert(0,str(ROOT/'backend'))
+        return worker()
+    if args.action=='repair-permissions':repair_permissions()
+    elif args.action=='uninstall':uninstall()
+    else:firewall(remove=args.action=='firewall-remove')
+    return 0
+
+
+if __name__=='__main__':
+    try:raise SystemExit(main())
+    except Exception as error:
+        code=getattr(error,'code','PNA_INTERNAL')
+        print(json.dumps({'code':code if code in contract.MESSAGES else 'PNA_INTERNAL','message':contract.MESSAGES.get(code,contract.MESSAGES['PNA_INTERNAL'])}))
+        raise SystemExit(1)

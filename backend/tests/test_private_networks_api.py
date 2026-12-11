@@ -38,7 +38,7 @@ async def test_private_api_owner_only_and_secret_separation(private_state,auth_h
         db.add(User(username='sub',hashed_password='unused',role='subadmin',is_active=True,token_version=1));await db.commit()
     sub={'Authorization':'Bearer '+create_access_token({'sub':'sub','token_version':1})}
     async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
-        for path in ('','/agent/recovery','/agent/ui-login'):
+        for path in ('','/agent/recovery','/agent/ui-login','/setup'):
             assert (await client.get('/api/v1/private-networks'+path)).status_code in (401,403)
             assert (await client.get('/api/v1/private-networks'+path,headers=sub)).status_code==403
         response=await client.get('/api/v1/private-networks',headers=auth_headers)

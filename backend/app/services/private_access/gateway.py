@@ -157,8 +157,11 @@ async def serve(path):
     async with server:await server.serve_forever()
 
 
-if __name__=='__main__':
+def main():
     import argparse
     parser=argparse.ArgumentParser();parser.add_argument('--config',required=True)
     logging.basicConfig(level=logging.INFO,format='%(message)s')
     asyncio.run(serve(parser.parse_args().config))
+
+
+if __name__=='__main__':main()

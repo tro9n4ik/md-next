@@ -120,6 +120,18 @@ def execute(args):
 
 def dispatch(request):
     operation = request.get('operation')
+    if operation in {'private-setup-status','private-setup-start'}:
+        if set(request) != ({'operation'} if operation=='private-setup-status' else {'operation','parameters'}):
+            raise ValueError('Invalid private setup request')
+        spec=importlib.util.spec_from_file_location('private_setup',LIB/'private-network-setup.py')
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        try:
+            data=module.status() if operation=='private-setup-status' else module.start(request['parameters'])
+            return [0,json.dumps(data),'']
+        except Exception as error:
+            code=getattr(error,'code','PNA_INTERNAL')
+            if code not in module.contract.MESSAGES:code='PNA_INTERNAL'
+            return [1,json.dumps({'code':code,'message':module.contract.MESSAGES[code]}),'']
     if operation in {'migration-status', 'migration-start'}:
         spec = importlib.util.spec_from_file_location('migration_control', LIB/'migration-control.py')
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)

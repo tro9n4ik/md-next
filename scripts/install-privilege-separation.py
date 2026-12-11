@@ -74,6 +74,8 @@ def helper_sources():
     return {'boot-services.py': ROOT/'scripts/boot-services.py', 'migration-session.py': ROOT/'scripts/migration-session.py', 'migration-components.py': ROOT/'scripts/migration-components.py', 'migration-postflight.py': ROOT/'scripts/migration-postflight.py', 'migration-dns.py': ROOT/'scripts/migration-dns.py', 'migration-events.py': ROOT/'scripts/migration-events.py', 'migration-target.py': ROOT/'scripts/migration-target.py', 'migration-ssh.py': ROOT/'scripts/migration-ssh.py', 'migration-control.py': ROOT/'scripts/migration-control.py', 'prepare-migration-target.sh': ROOT/'scripts/prepare-migration-target.sh', 'migrate-panel.py': ROOT/'scripts/migrate-panel.py', 'migration-bundle.py': ROOT/'backend/app/services/migration_bundle.py', 'mtproto-runtime.py': ROOT/'scripts/mtproto-runtime.py', 'privileged-helper.py': ROOT/'scripts/privileged-helper.py', 'update-panel.py': ROOT/'scripts/update-panel.py',
               'awg-routing.py': ROOT/'scripts/awg-routing.py', 'network-latch.py': ROOT/'scripts/network-latch.py', 'controller-probe.py': ROOT/'scripts/controller-probe.py', 'network-mtu.py': ROOT/'scripts/network-mtu.py', 'network-policy.py': ROOT/'backend/app/services/network_policy.py', 'node-crypto.py': ROOT/'backend/app/services/crypto.py', 'host_identity.py': ROOT/'backend/app/services/host_identity.py', 'warp_registration.py': ROOT/'backend/app/services/warp_registration.py',
               'warp-uplink-runtime.py': ROOT/'scripts/warp-uplink-runtime.py',
+              'private-network-setup.py': ROOT/'scripts/private-network-setup.py',
+              'private-network-schema.py': ROOT/'backend/app/services/private_access/setup.py',
               'disk-maintenance.py': ROOT/'scripts/disk-maintenance.py',
               'npm-install.py': ROOT/'scripts/npm-install.py',
               'update-errors.py': ROOT/'backend/app/services/update_errors.py',
@@ -159,6 +161,7 @@ def main():
             database.symlink_to(data/'md_next.db')
         elif database.resolve() != data/'md_next.db': raise RuntimeError('Unexpected database symlink')
         os.chown(data/'md_next.db', 0, gid);(data/'md_next.db').chmod(0o660)
+        command('/usr/bin/python3',str(LIB/'private-network-setup.py'),'repair-permissions')
         env = ROOT/'backend/.env'
         values = {'MDNEXT_PRIVILEGED_HELPER': '1', 'XRAY_CONFIG_PATH': str(stage/'xray.json'), 'AWG_CONFIG_PATH': str(stage/'awg0.conf')}
         lines = [line for line in env.read_text().splitlines() if line.split('=', 1)[0] not in values]

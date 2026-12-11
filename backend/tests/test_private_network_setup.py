@@ -1,0 +1,118 @@
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from httpx import ASGITransport,AsyncClient
+from app.main import app
+from app.api import private_networks as api
+from app.db.database import AsyncSessionLocal
+from app.models.setting import Setting
+from app.services.private_access import setup
+
+PARAMETERS={'name':'Мой дом','agent_address':'192.168.1.102','resource_name':'DSM','local_address':'192.168.1.102','local_port':5000,'scheme':'http'}
+
+
+def helper():
+    path=Path(__file__).resolve().parents[2]/'scripts/private-network-setup.py'
+    spec=importlib.util.spec_from_file_location('setup_under_test',path)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize('change',[{'agent_address':'8.8.8.8'},{'local_address':'127.0.0.1'},{'local_port':True},
+    {'local_port':0},{'scheme':'file'},{'name':'\n'},{'command':'reboot'},{'local_address':'169.254.169.254'}])
+def test_setup_rejects_non_lan_and_extra_fields(change):
+    with pytest.raises(setup.SetupError):setup.validate(PARAMETERS|change)
+
+
+@pytest.mark.parametrize('url',['http://panel.example.com','https://127.0.0.1','https://user:pass@panel.example.com',
+    'https://panel.example.com:8443','https://panel.example.com/path','https://panel.example.com?key=secret'])
+def test_setup_domain_constraints(url):
+    with pytest.raises(setup.SetupError):setup.primary_url(url)
+
+
+def test_initial_policy_is_closed_and_fixed():
+    policy=setup.policies(PARAMETERS,{'config':{'agent_id':'id'}},database='/db',registry='/registry')
+    assert policy['principals']==[] and policy['resources'][0]['client_ids']==[]
+    assert policy['resources'][0]['relay_port']==18000 and len(setup.RESOURCE_PORTS)==64
+
+
+def test_new_units_do_not_restart_vpn_and_do_not_give_frp_access_to_policy():
+    units=helper().unit_files()
+    assert len(units)==4
+    assert all('User=root' not in unit and 'EnvironmentFile' not in unit for unit in units.values())
+    assert 'SupplementaryGroups=md-private-data' not in units['md-next-private-relay']
+    assert 'SupplementaryGroups=md-private-data' in units['md-next-private-control']
+    assert 'Requires=md-next-private-network.service' in units['md-next-private-gateway']
+    assert not any('systemctl' in value for value in units.values())
+
+
+@pytest.mark.skipif(os.name!='posix',reason='root-owned Linux files')
+def test_material_resumes_without_rotating_completed_keys(tmp_path,monkeypatch):
+    module=helper();monkeypatch.setattr(module,'STATE',tmp_path)
+    monkeypatch.setattr(module,'write',lambda p,v,*args,**kwargs:p.write_text(json.dumps(v)))
+    manifest={'parameters':PARAMETERS}
+    pending=tmp_path/'bundle-pending';pending.mkdir();(pending/'partial').write_text('interrupted')
+    folder=module.material(manifest,'https://panel.example.com')
+    before=hashlib.sha256((folder/'agent/agent.key').read_bytes()).hexdigest()
+    assert module.material(manifest,'https://panel.example.com')==folder
+    assert hashlib.sha256((folder/'agent/agent.key').read_bytes()).hexdigest()==before
+    assert not pending.exists()
+
+
+def test_foreign_firewall_is_never_adopted(tmp_path,monkeypatch):
+    if os.name!='posix':pytest.skip('pwd/fcntl only on Linux')
+    from contextlib import nullcontext
+    import pwd
+    module=helper();monkeypatch.setattr(module,'STATE',tmp_path)
+    monkeypatch.setattr(module,'private_state',lambda:None)
+    monkeypatch.setattr(module,'locked',lambda *a,**k:nullcontext())
+    monkeypatch.setattr(pwd,'getpwnam',lambda _:SimpleNamespace(pw_uid=999))
+    (tmp_path/'manifest.json').write_text('{"id":"owned"}')
+    monkeypatch.setattr(module,'chain_rules',lambda _:[])
+    calls=[];monkeypatch.setattr(module,'run',lambda *a,**k:calls.append(a))
+    with pytest.raises(module.Error) as error:module.firewall()
+    assert error.value.code=='PNA_FIREWALL' and not calls
+
+
+@pytest.mark.asyncio
+async def test_setup_owner_feature_validation_and_catalog_errors(tmp_path,auth_headers,monkeypatch):
+    monkeypatch.setattr(api,'STATE',tmp_path)
+    call=AsyncMock(return_value=(0,json.dumps({'phase':'working','stage':'preflight','message':'Проверяем'}),''))
+    monkeypatch.setattr(api.privileges,'call',call);monkeypatch.setattr(api.privileges,'enabled',lambda:True)
+    async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
+        assert (await client.post('/api/v1/private-networks/setup',json=PARAMETERS)).status_code in (401,403)
+        assert (await client.post('/api/v1/private-networks/setup',headers=auth_headers,json=PARAMETERS)).status_code==409
+        assert not call.called
+        async with AsyncSessionLocal() as db:
+            db.add(Setting(key=api.FEATURE_KEY,value='true'));await db.commit()
+        assert (await client.post('/api/v1/private-networks/setup',headers=auth_headers,json=PARAMETERS|{'local_address':'8.8.8.8'})).status_code==422
+        assert not call.called
+        response=await client.post('/api/v1/private-networks/setup',headers=auth_headers,json=PARAMETERS)
+        assert response.status_code==200 and response.headers['cache-control']=='no-store'
+        call.assert_awaited_once_with('private-setup-start',timeout=25,parameters=PARAMETERS)
+        call.return_value=(1,json.dumps({'code':'PNA_PORTS','message':'SECRET STACK TRACE'}),'SECRET STDERR')
+        response=await client.get('/api/v1/private-networks/setup',headers=auth_headers)
+        assert response.status_code==409 and 'PNA_PORTS' in response.text and 'SECRET' not in response.text
+
+
+@pytest.mark.asyncio
+async def test_partial_setup_does_not_expose_unready_policy(tmp_path,auth_headers,monkeypatch):
+    monkeypatch.setattr(api,'STATE',tmp_path)
+    (tmp_path/'access.json').write_text(json.dumps({'managed_setup':1}))
+    async with AsyncSessionLocal() as db:
+        db.add(Setting(key=api.FEATURE_KEY,value='true'));await db.commit()
+    async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
+        assert (await client.get('/api/v1/private-networks',headers=auth_headers)).json()['available'] is False
+        # A crash between publishing recovery data and committing readiness must
+        # still show the retry wizard, not allow premature client grants.
+        (tmp_path/'management.json').write_text(json.dumps({'bundle_encrypted':'opaque'}))
+        probe=AsyncMock(return_value={'configured':False})
+        monkeypatch.setattr(api,'setup_call',probe)
+        assert (await client.get('/api/v1/private-networks',headers=auth_headers)).json()['available'] is False
+        probe.assert_awaited_once_with('private-setup-status')
