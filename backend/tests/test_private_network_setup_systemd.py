@@ -49,6 +49,9 @@ def test_real_private_setup_retry_permissions_and_agent():
             if not chunk:raise AssertionError('Unexpected EOF')
             value+=chunk
         return value
+    def readable(user,path):
+        return command('runuser','-u',user,'--',sys.executable,'-c',
+            'import os,sys; print("identity",os.getuid(),os.getgid()); f=open(sys.argv[1],"rb"); f.read(1); f.close()',path,check=False)
 
     try:
         if command('id','md-next',check=False).returncode:command('useradd','--system','--user-group','--home-dir','/nonexistent','--shell','/usr/sbin/nologin','md-next')
@@ -123,15 +126,15 @@ def test_real_private_setup_retry_permissions_and_agent():
         registry=access/'registry/agents.db'
         with sqlite3.connect(registry) as db:assert db.execute('SELECT last_seen FROM agents').fetchone()[0] is None
         for user in ('md-private-control','md-private-relay'):
-            probe=command('runuser','-u',user,'--','test','-r',database,check=False)
-            assert probe.returncode==0,command('getfacl','-p',lab,data,database).stdout+command('namei','-l',database).stdout
+            probe=readable(user,database)
+            assert probe.returncode==0,probe.stdout+probe.stderr+command('getfacl','-p',lab,data,database).stdout+command('namei','-l',database).stdout
             assert command('runuser','-u',user,'--','test','-w',database,check=False).returncode!=0
-            assert command('runuser','-u',user,'--','test','-r',env,check=False).returncode!=0
-        assert command('runuser','-u','md-private-frp','--','test','-r',access/'access.json',check=False).returncode!=0
+            assert readable(user,env).returncode!=0
+        assert readable('md-private-frp',access/'access.json').returncode!=0
         # Atomic API policy updates must retain the gateway-readable group.
         command('runuser','-u','md-next','--',sys.executable,'-c',
             'import os,pathlib;p=pathlib.Path('+repr(str(access))+');f=p/".api-test";f.write_text((p/"access.json").read_text());f.chmod(0o640);os.replace(f,p/"access.json")')
-        assert command('runuser','-u','md-private-relay','--','test','-r',access/'access.json',check=False).returncode==0
+        assert readable('md-private-relay',access/'access.json').returncode==0
         # Use the same FRP archive verified by the setup worker.
         with tarfile.open(fileobj=io.BytesIO((state/'frp.tar.gz').read_bytes()),mode='r:gz') as archive:
             member=next(m for m in archive.getmembers() if m.name.endswith('/frpc'))
