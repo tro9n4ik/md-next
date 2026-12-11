@@ -108,7 +108,13 @@ def test_real_private_setup_retry_permissions_and_agent():
         parameters={'name':'Lab','agent_address':'192.168.1.102','resource_name':'Echo','local_address':'10.250.0.1','local_port':target.getsockname()[1],'scheme':'http'}
         (state/'pause-test').touch()
         worker.start(parameters)
-        wait(lambda:worker.status().get('stage')=='permissions')
+        def credentials_ready():
+            progress=worker.status()
+            assert progress.get('phase')!='error',progress
+            return progress.get('stage')=='permissions'
+        # Two verified HTTPS downloads can each legitimately take up to 60s.
+        # The test deadline must exceed the installer's own network deadlines.
+        wait(credentials_ready,seconds=180)
         manifest=worker.read(state/'manifest.json')
         key_hash=hashlib.sha256((state/'bundle/agent/agent.key').read_bytes()).hexdigest()
         command('systemctl','stop',worker.unit_name(manifest))
