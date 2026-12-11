@@ -110,14 +110,14 @@ def test_real_private_setup_retry_permissions_and_agent():
         worker.start(parameters)
         wait(lambda:worker.status().get('stage')=='permissions')
         manifest=worker.read(state/'manifest.json')
-        key=(state/'bundle/agent/agent.key').read_bytes()
+        key_hash=hashlib.sha256((state/'bundle/agent/agent.key').read_bytes()).hexdigest()
         command('systemctl','stop',worker.unit_name(manifest))
         job=worker.read(state/'job.json');job['updated_at']=time.time()-120;worker.write(state/'job.json',job)
         assert worker.status()['error_code']=='PNA_INTERRUPTED'
         (state/'pause-test').unlink();worker.start(parameters)
         result=wait(lambda:(s if s['phase'] in ('ready','error') else None) if (s:=worker.status()) else None)
         assert result['phase']=='ready',result
-        assert (state/'bundle/agent/agent.key').read_bytes()==key
+        assert hashlib.sha256((state/'bundle/agent/agent.key').read_bytes()).hexdigest()==key_hash
         assert worker.start(parameters)['phase']=='ready'
         with pytest.raises(worker.Error):worker.start(parameters|{'name':'Changed'})
         policy=worker.read(access/'access.json');metadata=worker.read(access/'management.json')
@@ -128,7 +128,9 @@ def test_real_private_setup_retry_permissions_and_agent():
         for user in ('md-private-control','md-private-relay'):
             probe=readable(user,database)
             assert probe.returncode==0,probe.stdout+probe.stderr+command('getfacl','-p',lab,data,database).stdout+command('namei','-l',database).stdout
-            assert command('runuser','-u',user,'--','test','-w',database,check=False).returncode!=0
+            probe=command('runuser','-u',user,'--',sys.executable,'-c',
+                'import sys\ntry: f=open(sys.argv[1],"r+b")\nexcept PermissionError: print("denied"); sys.exit(0)\nf.close(); sys.exit(1)',database,check=False)
+            assert probe.returncode==0 and probe.stdout.strip()=='denied'
             assert readable(user,env).returncode!=0
         assert readable('md-private-frp',access/'access.json').returncode!=0
         # Atomic API policy updates must retain the gateway-readable group.
@@ -170,7 +172,7 @@ def test_real_private_setup_retry_permissions_and_agent():
         command('systemctl','start','md-next-private-network')
         command('systemctl','start',*reversed(worker.NAMES[:-1]))
         worker.verify_services(state/'bundle','https://'+host)
-        assert (state/'bundle/agent/agent.key').read_bytes()==key
+        assert hashlib.sha256((state/'bundle/agent/agent.key').read_bytes()).hexdigest()==key_hash
         for name in worker.NAMES:assert command('systemctl','is-enabled',name).stdout.strip()=='enabled'
     finally:
         if agent:agent.terminate();agent.wait(timeout=15)

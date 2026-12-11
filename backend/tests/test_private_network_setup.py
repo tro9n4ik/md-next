@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import os
@@ -58,9 +59,9 @@ def test_material_resumes_without_rotating_completed_keys(tmp_path,monkeypatch):
     manifest={'parameters':PARAMETERS}
     pending=tmp_path/'bundle-pending';pending.mkdir();(pending/'partial').write_text('interrupted')
     folder=module.material(manifest,'https://panel.example.com')
-    before=(folder/'agent/agent.key').read_bytes()
+    before=hashlib.sha256((folder/'agent/agent.key').read_bytes()).hexdigest()
     assert module.material(manifest,'https://panel.example.com')==folder
-    assert (folder/'agent/agent.key').read_bytes()==before
+    assert hashlib.sha256((folder/'agent/agent.key').read_bytes()).hexdigest()==before
     assert not pending.exists()
 
 
