@@ -139,8 +139,9 @@ async def overview(response:Response,db=Depends(get_db)):
     if not feature['enabled']:return {'enabled':False,'available':False,'resources':[],'clients':[],'agent':None,'revision':0}
     if not (STATE/'access.json').exists():return {'available':False,'resources':[],'clients':[],'agent':None,'revision':0}
     policy=read_policy();metadata=read_management()
-    if policy.get('managed_setup') and not metadata.get('bundle_encrypted'):
-        return {'enabled':True,'available':False,'resources':[],'clients':[],'agent':None,'revision':0}
+    if policy.get('managed_setup'):
+        ready=bool(metadata.get('bundle_encrypted')) and (await setup_call('private-setup-status')).get('configured') is True
+        if not ready:return {'enabled':True,'available':False,'resources':[],'clients':[],'agent':None,'revision':0}
     clients=list((await db.execute(select(Client).order_by(Client.name,Client.id))).scalars())
     profiles=list((await db.execute(select(ClientProfile))).scalars());kinds=await enabled_profile_kinds(db)
     eligible={p.client_id for p in profiles if p.kind in kinds and p.kind.startswith('vless_') and p.is_enabled and p.uuid}

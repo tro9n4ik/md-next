@@ -109,3 +109,10 @@ async def test_partial_setup_does_not_expose_unready_policy(tmp_path,auth_header
         db.add(Setting(key=api.FEATURE_KEY,value='true'));await db.commit()
     async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
         assert (await client.get('/api/v1/private-networks',headers=auth_headers)).json()['available'] is False
+        # A crash between publishing recovery data and committing readiness must
+        # still show the retry wizard, not allow premature client grants.
+        (tmp_path/'management.json').write_text(json.dumps({'bundle_encrypted':'opaque'}))
+        probe=AsyncMock(return_value={'configured':False})
+        monkeypatch.setattr(api,'setup_call',probe)
+        assert (await client.get('/api/v1/private-networks',headers=auth_headers)).json()['available'] is False
+        probe.assert_awaited_once_with('private-setup-status')
