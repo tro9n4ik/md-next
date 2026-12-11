@@ -123,7 +123,8 @@ def test_real_private_setup_retry_permissions_and_agent():
         registry=access/'registry/agents.db'
         with sqlite3.connect(registry) as db:assert db.execute('SELECT last_seen FROM agents').fetchone()[0] is None
         for user in ('md-private-control','md-private-relay'):
-            assert command('runuser','-u',user,'--','test','-r',database,check=False).returncode==0
+            probe=command('runuser','-u',user,'--','test','-r',database,check=False)
+            assert probe.returncode==0,command('getfacl','-p',lab,data,database).stdout+command('namei','-l',database).stdout
             assert command('runuser','-u',user,'--','test','-w',database,check=False).returncode!=0
             assert command('runuser','-u',user,'--','test','-r',env,check=False).returncode!=0
         assert command('runuser','-u','md-private-frp','--','test','-r',access/'access.json',check=False).returncode!=0
