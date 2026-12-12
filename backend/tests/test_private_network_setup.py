@@ -24,6 +24,57 @@ def helper():
     return module
 
 
+@pytest.fixture
+def linux_locks(tmp_path,monkeypatch):
+    if os.name!='posix':pytest.skip('real Linux flock and file modes')
+    module=helper();monkeypatch.setattr(module,'STATE',tmp_path/'private-setup')
+    # The normal CI tests run without root; emulate only the owner's metadata.
+    monkeypatch.setattr(module,'os',SimpleNamespace(**vars(os)))
+    actual=os.fstat
+    monkeypatch.setattr(module.os,'fstat',lambda fd:SimpleNamespace(st_uid=0,st_mode=actual(fd).st_mode))
+    return module
+
+
+def test_shared_legacy_lock_keeps_inode_and_remains_exclusive(tmp_path,linux_locks):
+    module=linux_locks;path=tmp_path/'maintenance.lock';path.write_text('');path.chmod(0o644)
+    inode=path.stat().st_ino
+    with module.locked(path):
+        assert path.stat().st_ino==inode and path.stat().st_mode&0o777==0o600
+        with pytest.raises(module.Error) as error:
+            with module.locked(path):pytest.fail('concurrent maintenance entered')
+        assert error.value.code=='PNA_BUSY'
+    with module.locked(path):pass
+
+
+@pytest.mark.parametrize('name,mode',[('control.lock',0o644),('maintenance.lock',0o666),('maintenance.lock',0o664)])
+def test_unsafe_or_nonprivate_locks_are_not_normalized(tmp_path,linux_locks,name,mode):
+    module=linux_locks;path=tmp_path/name;path.touch();path.chmod(mode)
+    with pytest.raises(module.Error) as error:
+        with module.locked(path):pytest.fail('unsafe lock accepted')
+    assert error.value.code=='PNA_OCCUPIED' and path.stat().st_mode&0o777==mode
+
+
+def test_busy_shared_lock_is_not_changed(tmp_path,linux_locks):
+    import fcntl
+    module=linux_locks;path=tmp_path/'maintenance.lock';path.touch();path.chmod(0o644)
+    with path.open('rb') as current:
+        fcntl.flock(current,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with pytest.raises(module.Error) as error:
+            with module.locked(path):pytest.fail('busy lock accepted')
+        assert error.value.code=='PNA_BUSY' and path.stat().st_mode&0o777==0o644
+
+
+def test_shared_lock_refuses_foreign_owner_and_symlink(tmp_path,linux_locks,monkeypatch):
+    module=linux_locks;path=tmp_path/'maintenance.lock';path.touch();path.chmod(0o644)
+    actual=os.fstat
+    monkeypatch.setattr(module.os,'fstat',lambda fd:SimpleNamespace(st_uid=12345,st_mode=actual(fd).st_mode))
+    with pytest.raises(module.Error):
+        with module.locked(path):pytest.fail('foreign lock accepted')
+    path.unlink();target=tmp_path/'target';target.touch();path.symlink_to(target)
+    with pytest.raises(OSError):
+        with module.locked(path):pytest.fail('symlink followed')
+
+
 @pytest.mark.parametrize('change',[{'agent_address':'8.8.8.8'},{'local_address':'127.0.0.1'},{'local_port':True},
     {'local_port':0},{'scheme':'file'},{'name':'\n'},{'command':'reboot'},{'local_address':'169.254.169.254'}])
 def test_setup_rejects_non_lan_and_extra_fields(change):

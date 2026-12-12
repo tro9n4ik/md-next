@@ -96,9 +96,15 @@ def locked(path,*,blocking=False):
     fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
     try:
         info=os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o077:raise Error('PNA_OCCUPIED')
+        # Install/update may have created the shared, empty lock with mode 0644.
+        # It is not a private state file. Keep its inode so other maintenance
+        # operations still synchronize on exactly the same flock.
+        shared=path==STATE.parent/'maintenance.lock'
+        forbidden=0o022 if shared else 0o077
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&forbidden:raise Error('PNA_OCCUPIED')
         try:fcntl.flock(fd,fcntl.LOCK_EX|(0 if blocking else fcntl.LOCK_NB))
         except BlockingIOError:raise Error('PNA_BUSY') from None
+        if shared:os.fchmod(fd,0o600)
         yield
     finally:os.close(fd)
 

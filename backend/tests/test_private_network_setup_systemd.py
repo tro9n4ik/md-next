@@ -30,6 +30,9 @@ def test_real_private_setup_retry_permissions_and_agent():
     lab.mkdir(mode=0o755)
     root=lab/'app';lib=lab/'lib';state=lab/'state/private-setup';access=lab/'access';relay=lab/'relay'
     lib.mkdir();state.mkdir(parents=True,mode=0o700)
+    # Real installations create the common lock before this module is used.
+    maintenance=state.parent/'maintenance.lock';maintenance.touch();maintenance.chmod(0o644)
+    maintenance_inode=maintenance.stat().st_ino
     data=lab/'data';data.mkdir(mode=0o770)
     units=Path('/etc/systemd/system')
     worker=None;agent=None;target=None;hosts_line='127.0.0.1 '+host+' # '+identity+'\n'
@@ -115,6 +118,8 @@ def test_real_private_setup_retry_permissions_and_agent():
         # Two verified HTTPS downloads can each legitimately take up to 60s.
         # The test deadline must exceed the installer's own network deadlines.
         wait(credentials_ready,seconds=180)
+        assert maintenance.stat().st_ino==maintenance_inode
+        assert maintenance.stat().st_mode&0o777==0o600
         manifest=worker.read(state/'manifest.json')
         key_hash=hashlib.sha256((state/'bundle/agent/agent.key').read_bytes()).hexdigest()
         command('systemctl','stop',worker.unit_name(manifest))
