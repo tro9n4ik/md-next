@@ -103,6 +103,52 @@ def test_new_units_do_not_restart_vpn_and_do_not_give_frp_access_to_policy():
     assert not any('systemctl' in value for value in units.values())
 
 
+def test_debian_nft_missing_chain_requires_native_confirmation(monkeypatch):
+    module=helper();calls=[]
+    def run(*args,**kwargs):
+        calls.append(args)
+        if args[0].endswith('iptables'):
+            return SimpleNamespace(returncode=1,stdout='',stderr="chain `MDNEXT_PNET_IN' in table `filter' is incompatible, use 'nft' tool.")
+        return SimpleNamespace(returncode=0,stdout=json.dumps({'nftables':[
+            {'metainfo':{'json_schema_version':1}},
+            {'table':{'family':'ip','name':'filter','handle':1}},
+            {'chain':{'family':'ip','table':'filter','name':'MDNEXT_AWG_OUT','handle':2}}]}),stderr='')
+    monkeypatch.setattr(module,'run',run)
+    assert module.chain_rules('MDNEXT_PNET_IN') is None
+    assert len(calls)==2 and calls[-1]==('/usr/sbin/nft','-j','list','ruleset')
+
+
+def test_completely_empty_native_ruleset_confirms_absence(monkeypatch):
+    module=helper()
+    def run(*args,**kwargs):
+        if args[0].endswith('iptables'):return SimpleNamespace(returncode=1,stdout='',stderr='is incompatible')
+        return SimpleNamespace(returncode=0,stdout='{"nftables":[]}',stderr='')
+    monkeypatch.setattr(module,'run',run)
+    assert module.chain_rules('MDNEXT_PNET_IN') is None
+
+
+@pytest.mark.parametrize('native',[
+    {'nftables':[{'table':{'family':'ip','name':'filter'}},{'chain':{'family':'ip','table':'filter','name':'MDNEXT_PNET_IN'}}]},
+    {'nftables':[{'table':{'family':'ip','name':'filter'}},{'chain':{}}]},
+    {'nftables':[None]}, {'nftables':{}}, {}, None,
+])
+def test_incompatible_or_unconfirmed_chains_still_fail_closed(monkeypatch,native):
+    module=helper()
+    def run(*args,**kwargs):
+        if args[0].endswith('iptables'):return SimpleNamespace(returncode=1,stdout='',stderr='is incompatible')
+        return SimpleNamespace(returncode=0,stdout=json.dumps(native),stderr='')
+    monkeypatch.setattr(module,'run',run)
+    with pytest.raises(module.Error) as error:module.chain_rules('MDNEXT_PNET_IN')
+    assert error.value.code=='PNA_FIREWALL'
+
+
+def test_nft_failure_is_not_treated_as_an_empty_ruleset(monkeypatch):
+    module=helper()
+    monkeypatch.setattr(module,'run',lambda *a,**k:SimpleNamespace(returncode=1,stdout='',stderr='is incompatible'))
+    with pytest.raises(module.Error) as error:module.chain_rules('MDNEXT_PNET_IN')
+    assert error.value.code=='PNA_FIREWALL'
+
+
 @pytest.mark.skipif(os.name!='posix',reason='root-owned Linux files')
 def test_material_resumes_without_rotating_completed_keys(tmp_path,monkeypatch):
     module=helper();monkeypatch.setattr(module,'STATE',tmp_path)
