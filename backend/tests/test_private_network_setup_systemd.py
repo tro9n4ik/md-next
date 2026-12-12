@@ -101,6 +101,8 @@ def test_real_private_setup_retry_permissions_and_agent():
         script=lib/'private-network-setup.py';script.write_text(source)
         spec=importlib.util.spec_from_file_location('disposable_private_setup',script)
         worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
+        command('unshare','--net','--',sys.executable,'-I','-c',
+            'import importlib.util;s=importlib.util.spec_from_file_location("empty_probe",'+repr(str(script))+');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);assert m.chain_rules("MDNEXT_PNET_PROBE") is None')
         with open('/etc/hosts','a') as stream:stream.write(hosts_line)
         command('ip','address','add','10.250.0.1/32','dev','lo')
         target=socket.socket();target.bind(('10.250.0.1',0));target.listen();target.settimeout(1)

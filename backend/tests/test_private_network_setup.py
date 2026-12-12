@@ -115,13 +115,22 @@ def test_debian_nft_missing_chain_requires_native_confirmation(monkeypatch):
             {'chain':{'family':'ip','table':'filter','name':'MDNEXT_AWG_OUT','handle':2}}]}),stderr='')
     monkeypatch.setattr(module,'run',run)
     assert module.chain_rules('MDNEXT_PNET_IN') is None
-    assert len(calls)==2 and calls[-1]==('/usr/sbin/nft','-j','list','table','ip','filter')
+    assert len(calls)==2 and calls[-1]==('/usr/sbin/nft','-j','list','ruleset')
+
+
+def test_completely_empty_native_ruleset_confirms_absence(monkeypatch):
+    module=helper()
+    def run(*args,**kwargs):
+        if args[0].endswith('iptables'):return SimpleNamespace(returncode=1,stdout='',stderr='is incompatible')
+        return SimpleNamespace(returncode=0,stdout='{"nftables":[]}',stderr='')
+    monkeypatch.setattr(module,'run',run)
+    assert module.chain_rules('MDNEXT_PNET_IN') is None
 
 
 @pytest.mark.parametrize('native',[
     {'nftables':[{'table':{'family':'ip','name':'filter'}},{'chain':{'family':'ip','table':'filter','name':'MDNEXT_PNET_IN'}}]},
     {'nftables':[{'table':{'family':'ip','name':'filter'}},{'chain':{}}]},
-    {'nftables':[]}, {'nftables':{}}, {}, None,
+    {'nftables':[None]}, {'nftables':{}}, {}, None,
 ])
 def test_incompatible_or_unconfirmed_chains_still_fail_closed(monkeypatch,native):
     module=helper()

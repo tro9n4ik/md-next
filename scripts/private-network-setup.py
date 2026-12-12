@@ -340,13 +340,11 @@ def chain_rules(chain):
         # iptables-nft 1.8.9 also calls a *missing* chain "incompatible".
         # Confirm absence independently; never infer it from that error alone.
         if 'is incompatible' in result.stderr:
-            native=run('/usr/sbin/nft','-j','list','table','ip','filter',check=False)
+            native=run('/usr/sbin/nft','-j','list','ruleset',check=False)
             try:
                 if native.returncode:raise ValueError()
                 objects=json.loads(native.stdout)['nftables']
                 if not isinstance(objects,list):raise ValueError()
-                tables=[item.get('table') for item in objects if isinstance(item,dict)]
-                if not any(isinstance(value,dict) and value.get('family')=='ip' and value.get('name')=='filter' for value in tables):raise ValueError()
                 for item in objects:
                     if not isinstance(item,dict):raise ValueError()
                     if 'chain' not in item:continue
