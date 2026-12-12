@@ -337,6 +337,24 @@ def chain_rules(chain):
     result=run('/usr/sbin/iptables','-w','5','-S',chain,check=False)
     if result.returncode:
         # A foreign/incompatible chain must never be treated as absent.
+        # iptables-nft 1.8.9 also calls a *missing* chain "incompatible".
+        # Confirm absence independently; never infer it from that error alone.
+        if 'is incompatible' in result.stderr:
+            native=run('/usr/sbin/nft','-j','list','table','ip','filter',check=False)
+            try:
+                if native.returncode:raise ValueError()
+                objects=json.loads(native.stdout)['nftables']
+                if not isinstance(objects,list):raise ValueError()
+                tables=[item.get('table') for item in objects if isinstance(item,dict)]
+                if not any(isinstance(value,dict) and value.get('family')=='ip' and value.get('name')=='filter' for value in tables):raise ValueError()
+                for item in objects:
+                    if not isinstance(item,dict):raise ValueError()
+                    if 'chain' not in item:continue
+                    value=item['chain']
+                    if not isinstance(value,dict) or not all(isinstance(value.get(key),str) for key in ('family','table','name')):raise ValueError()
+                    if value['family']=='ip' and value['table']=='filter' and value['name']==chain:raise ValueError()
+                return None
+            except (ValueError,TypeError,KeyError):raise Error('PNA_FIREWALL') from None
         if any(text in result.stderr for text in ('No chain/target/match','does not exist','No such file or directory')):return None
         raise Error('PNA_FIREWALL')
     lines=[shlex.split(line) for line in result.stdout.splitlines() if line.strip()]
@@ -482,7 +500,7 @@ def worker():
                 stage('services')
                 if not feature_enabled():raise Error('PNA_DISABLED')
                 run('systemctl','daemon-reload')
-                run('systemctl','start','md-next-private-network')
+                if run('systemctl','start','md-next-private-network',check=False).returncode:raise Error('PNA_FIREWALL')
                 for name in reversed(NAMES[:-1]):run('systemctl','start',name)
                 verify_services(folder,primary)
                 from cryptography import x509

@@ -35,6 +35,8 @@ def test_real_private_setup_retry_permissions_and_agent():
     maintenance_inode=maintenance.stat().st_ino
     data=lab/'data';data.mkdir(mode=0o770)
     units=Path('/etc/systemd/system')
+    unrelated_chain='MDPN_TEST_'+identity[:12]
+    unrelated_created=False
     worker=None;agent=None;target=None;hosts_line='127.0.0.1 '+host+' # '+identity+'\n'
 
     def command(*args,check=True):return subprocess.run(list(map(str,args)),capture_output=True,text=True,timeout=90,check=check)
@@ -57,6 +59,7 @@ def test_real_private_setup_retry_permissions_and_agent():
             'import os,sys; print("identity",os.getuid(),os.getgid()); f=open(sys.argv[1],"rb"); f.read(1); f.close()',path,check=False)
 
     try:
+        command('/usr/sbin/iptables','-w','5','-N',unrelated_chain);unrelated_created=True
         if command('id','md-next',check=False).returncode:command('useradd','--system','--user-group','--home-dir','/nonexistent','--shell','/usr/sbin/nologin','md-next')
         import pwd
         api=pwd.getpwnam('md-next')
@@ -87,6 +90,11 @@ def test_real_private_setup_retry_permissions_and_agent():
             "DB=Path('/var/lib/md-next/data/md_next.db')":'DB=Path('+repr(str(database))+')'}
         for before,after in replacements.items():
             assert source.count(before)==1;source=source.replace(before,after)
+        # Exercise Debian 12's misleading missing-chain response against a real
+        # nftables table. Only this disposable helper's diagnostic is adapted.
+        probe="result=run('/usr/sbin/iptables','-w','5','-S',chain,check=False)"
+        assert source.count(probe)==1
+        source=source.replace(probe,probe+"\n    if result.returncode:result.stderr='is incompatible'")
         # Deliberately interrupt after generating credentials, before publishing config.
         source=source.replace("stage('permissions');agent,api_uid,data_gid=prepare_services(manifest,folder,primary)",
             "stage('permissions')\n                while (STATE/'pause-test').exists():time.sleep(0.2)\n                agent,api_uid,data_gid=prepare_services(manifest,folder,primary)")
@@ -194,6 +202,8 @@ def test_real_private_setup_retry_permissions_and_agent():
             worker.uninstall()
             assert all(not (units/(name+'.service')).exists() for name in worker.NAMES)
             assert worker.chain_rules(worker.OUTPUT_CHAIN) is None
+            assert worker.chain_rules(unrelated_chain)==[]
+        if unrelated_created:command('/usr/sbin/iptables','-w','5','-X',unrelated_chain)
         command('ip','address','del','10.250.0.1/32','dev','lo',check=False)
         hosts=Path('/etc/hosts');hosts.write_text(hosts.read_text().replace(hosts_line,''))
         assert lab.parent==Path('/var/lib') and lab.name.startswith('md-next-private-lab-')
