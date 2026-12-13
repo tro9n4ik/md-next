@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import io
+import importlib.metadata
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,9 @@ def build(output,go):
         subprocess.run([go,'build','-trimpath','-ldflags=-s -w','-o',str(package/'private-agent'),'.'],
                        cwd=source,env=env,check=True)
         shutil.copyfile(certifi.where(),package/'ca-certificates.crt')
+        distribution=importlib.metadata.distribution('certifi')
+        license_file=next(file for file in distribution.files if str(file).endswith('/licenses/LICENSE'))
+        shutil.copyfile(distribution.locate_file(license_file),package/'LICENSE-certifi')
         for file in ('install.sh','md-next-private-agent.service','README.md','Dockerfile','.dockerignore','compose.yaml','compose.synology.yaml','docker-compose.yml','XPENOLOGY.md','SYNOLOGY-QUICKSTART.ru.md','.env.example','prepare-folders.sh'):
             shutil.copyfile(source/file,package/file)
         shutil.copyfile(ROOT/'LICENSE',package/'LICENSE-MD-Next')

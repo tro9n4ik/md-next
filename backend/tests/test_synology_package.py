@@ -1,4 +1,6 @@
 import hashlib
+import gzip
+import io
 import importlib.util
 import json
 import os
@@ -6,6 +8,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import tarfile
 import zipfile
 
 import pytest
@@ -70,6 +73,28 @@ def test_repackaging_refuses_changed_image_and_existing_output(public_input,tmp_
 def test_legacy_compose_alias_matches_canonical_template():
     folder=ROOT/'experimental/private-network-agent'
     assert (folder/'docker-compose.yml').read_bytes()==(folder/'compose.synology.yaml').read_bytes()
+
+
+def test_docker_archive_conversion_preserves_identity_and_refuses_corrupt_layer(tmp_path):
+    spec=importlib.util.spec_from_file_location('synology_image_builder',ROOT/'scripts/build-synology-image.py')
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    layer=b'public test layer';digest=hashlib.sha256(layer).hexdigest()
+    config=json.dumps({'architecture':'amd64','os':'linux','rootfs':{'diff_ids':['sha256:'+digest]}}).encode()
+    config_digest=hashlib.sha256(config).hexdigest()
+    def create(path,data):
+        entries={'config.json':config,'compressed-layer':data,'manifest.json':json.dumps([
+            {'Config':'config.json','RepoTags':[module.TAG],'Layers':['compressed-layer']}]).encode()}
+        with tarfile.open(path,'w') as archive:
+            for name,value in entries.items():
+                info=tarfile.TarInfo(name);info.size=len(value);archive.addfile(info,io.BytesIO(value))
+    path=tmp_path/'image.tar';create(path,gzip.compress(layer));module.compatible_archive(path)
+    with tarfile.open(path) as archive:
+        manifest=json.load(archive.extractfile('manifest.json'))[0]
+        assert manifest['Config']==config_digest+'.json'
+        assert archive.extractfile(manifest['Config']).read()==config
+        assert archive.extractfile(manifest['Layers'][0]).read()==layer
+    create(path,gzip.compress(b'corrupted'))
+    with pytest.raises(ValueError):module.compatible_archive(path)
 
 
 @pytest.mark.skipif(os.getenv('MDNEXT_RUN_PRIVATE_SETUP_TEST')!='1',reason='Compose CLI on disposable Linux runner')

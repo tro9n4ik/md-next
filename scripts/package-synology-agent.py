@@ -12,7 +12,7 @@ IMAGE='md-next-private-agent-synology-amd64-image.tar'
 BUNDLE='md-next-private-agent-synology-amd64.zip'
 IMAGE_SHA256=None
 VERSION='0.4.0'
-PUBLIC=(IMAGE,'IMAGE-PROVENANCE.json','TEST-RESULTS.json','LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go')
+PUBLIC=(IMAGE,'IMAGE-PROVENANCE.json','TEST-RESULTS.json','LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go','LICENSE-certifi')
 TEMPLATES={'docker-compose.yml':'docker-compose.yml','prepare-folders.sh':'prepare-folders.sh',
     '.env.example':'.env.example','README.ru.md':'SYNOLOGY-QUICKSTART.ru.md'}
 

@@ -1,11 +1,14 @@
 """Build a public source-based image and archive; never use installed NAS files."""
 import argparse
 import hashlib
+import gzip
+import io
 import importlib.util
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 
 ROOT=Path(__file__).resolve().parents[1]
 TAG='md-next-private-agent:synology-0.4.0'
@@ -21,6 +24,34 @@ def load(name,path):
     return module
 
 
+def compatible_archive(path):
+    # Docker 24 on DSM needs ordinary uncompressed Docker-save layers. Verify
+    # their diff IDs and preserve the original config bytes / image identity.
+    with tarfile.open(path,'r') as archive:
+        manifest=json.load(archive.extractfile('manifest.json'))
+        if len(manifest)!=1 or manifest[0]['RepoTags']!=[TAG]:raise ValueError('Неожиданный образ')
+        entry=manifest[0];config=archive.extractfile(entry['Config']).read()
+        description=json.loads(config)
+        if description['architecture']!='amd64' or description['os']!='linux':raise ValueError('Не та платформа')
+        layers=[]
+        if len(entry['Layers'])!=len(description['rootfs']['diff_ids']):raise ValueError('Неверные слои')
+        for name,digest in zip(entry['Layers'],description['rootfs']['diff_ids']):
+            data=archive.extractfile(name).read()
+            if hashlib.sha256(data).hexdigest()!=digest.removeprefix('sha256:'):
+                data=gzip.decompress(data)
+            if hashlib.sha256(data).hexdigest()!=digest.removeprefix('sha256:'):raise ValueError('Повреждён слой')
+            layers.append((digest.removeprefix('sha256:')+'/layer.tar',data))
+    config_name=hashlib.sha256(config).hexdigest()+'.json'
+    temporary=path.with_suffix('.next.tar')
+    with tarfile.open(temporary,'w',format=tarfile.USTAR_FORMAT) as archive:
+        entries=[(config_name,config),*layers,('manifest.json',json.dumps([{'Config':config_name,'RepoTags':[TAG],
+            'Layers':[name for name,_ in layers]}]).encode())]
+        for name,data in entries:
+            info=tarfile.TarInfo(name);info.mode=0o644;info.size=len(data);info.mtime=0
+            archive.addfile(info,io.BytesIO(data))
+    temporary.replace(path)
+
+
 def main(output):
     output=output.resolve();output.mkdir(exist_ok=False)
     build=load('private_build',ROOT/'scripts/build-private-agent.py')
@@ -31,6 +62,8 @@ def main(output):
     public=output/'public';public.mkdir()
     image=public/'md-next-private-agent-synology-amd64-image.tar'
     command('docker','save','-o',image,TAG)
+    compatible_archive(image)
+    command('docker','load','--input',image)
     sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
     details=json.loads((source/'BUILD.json').read_text())
     details.update(agent_version='0.4.0',source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
@@ -42,7 +75,7 @@ def main(output):
         includes_personal_configuration=False,includes_runtime_management_state=False)
     if details['source_modified']:raise RuntimeError('Сборка требует чистые отслеживаемые исходники')
     (public/'IMAGE-PROVENANCE.json').write_text(json.dumps(details,indent=2)+'\n')
-    for name in ('LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go'):shutil.copyfile(source/name,public/name)
+    for name in ('LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go','LICENSE-certifi'):shutil.copyfile(source/name,public/name)
     command('sudo','--preserve-env=GITHUB_ACTIONS',shutil.which('python') or 'python3',ROOT/'scripts/test-synology-image.py')
     (public/'TEST-RESULTS.json').write_text(json.dumps({'version':'0.4.0','tests':[
         'go vet and race tests in CI','verified FRP archive SHA-256','source-built static Linux agent',
