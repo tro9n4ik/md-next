@@ -47,17 +47,22 @@ def credential_allowed(agent_id,credential):
     except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return False
 
 
-@router.post('/renew')
-async def renew_certificate(body:CertificateRequest,request:Request,db=Depends(get_db)):
+async def agent_credential(request:Request):
+    # Resolve agent authentication before body validation. Administrator JWTs
+    # are not agent credentials, including when the supplied JSON is invalid.
+    authorization=request.headers.get('authorization','')
+    if not re.fullmatch('Bearer [A-Za-z0-9_-]{43,128}',authorization):fail('PNA_RENEW_AUTH')
     now=time.monotonic()
     while _requests and now-_requests[0]>60:_requests.popleft()
     if len(_requests)>=30:fail('PNA_RENEW_BUSY')
     _requests.append(now)
-    authorization=request.headers.get('authorization','')
-    if not re.fullmatch('Bearer [A-Za-z0-9_-]{43,128}',authorization):fail('PNA_RENEW_AUTH')
+    return authorization[7:]
+
+
+@router.post('/renew')
+async def renew_certificate(body:CertificateRequest,credential:str=Depends(agent_credential),db=Depends(get_db)):
     row=await db.get(Setting,'private_networks.enabled')
     if not row or row.value!='true':fail('PNA_RENEW_AUTH')
-    credential=authorization[7:]
     if not credential_allowed(body.agent_id,credential):fail('PNA_RENEW_AUTH')
     try:await asyncio.wait_for(_slots.acquire(),0.1)
     except asyncio.TimeoutError:fail('PNA_RENEW_BUSY')

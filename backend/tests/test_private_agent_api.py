@@ -65,5 +65,15 @@ async def test_renewal_errors_are_bounded_and_do_not_leak_helper_output(renewal_
         assert (await client.post(path,json=body|{'arbitrary_path':'/etc/shadow'},headers=headers)).status_code==422
         assert (await client.post(path,json=body|{'certificate':'x'*8193},headers=headers)).status_code==422
         assert not call.called
-        for _ in range(31):response=await client.post(path,json=body,headers={})
+        for _ in range(31):response=await client.post(path,json=body,headers={'Authorization':'Bearer '+'z'*43})
         assert response.status_code==429 and not call.called
+
+
+@pytest.mark.asyncio
+async def test_administrator_session_is_not_an_agent_credential(renewal_api,auth_headers):
+    body,_,call,_=renewal_api
+    async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
+        for payload in ({},body):
+            response=await client.post('/api/v1/private-networks/agent/renew',json=payload,headers=auth_headers)
+            assert response.status_code==403
+        assert not call.called
