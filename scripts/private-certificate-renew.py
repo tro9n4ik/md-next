@@ -107,6 +107,10 @@ class Renewal:
         return result
 
     def restart(self,names,*,rollback=False):
+        if rollback:
+            names=[name for name in names if
+                self.m.run('systemctl','is-active','--quiet',name,check=False).returncode==0 or
+                self.m.run('systemctl','is-failed','--quiet',name,check=False).returncode==0]
         if not names:return
         operation='restart' if rollback else 'try-restart'
         if self.m.run('systemctl',operation,*names,check=False).returncode:raise RenewalError('PNA_RENEW_SERVICES')
