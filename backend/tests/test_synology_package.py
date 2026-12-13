@@ -53,6 +53,7 @@ def test_zip_has_standard_compose_empty_folders_and_unchanged_image(public_input
         assert compose['ports']==['${AGENT_BIND_IP:-0.0.0.0}:18080:8080']
         assert compose['user']=='65532:65532' and compose['read_only'] and compose['cap_drop']==['ALL']
     assert result['zip_sha256'] in (output/'SHA256SUMS').read_text()
+    assert b'\r' not in (output/'SHA256SUMS').read_bytes()
     other=tmp_path/'again';module.build(source,other)
     assert (other/module.BUNDLE).read_bytes()==(output/module.BUNDLE).read_bytes()
 

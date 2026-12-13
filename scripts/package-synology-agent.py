@@ -55,7 +55,7 @@ def build(source,output):
             archive.writestr(info,data)
     # The inner manifest covers ZIP contents; the external one also covers ZIP.
     digest=sha((output/BUNDLE).read_bytes())
-    (output/'SHA256SUMS').write_text(manifest+digest+'  '+BUNDLE+'\n',encoding='ascii')
+    (output/'SHA256SUMS').write_bytes((manifest+digest+'  '+BUNDLE+'\n').encode('ascii'))
     return {'zip_sha256':digest,'image_sha256':IMAGE_SHA256,'files':sorted(payload),'directories':['config/','management/']}
 
 
