@@ -15,7 +15,7 @@ services:
       - ./config:/etc/md-next-private:ro
       - ./management:/var/lib/md-next-agent:rw
     ports:
-      - '192.168.1.102:18080:8080'
+      - '${AGENT_BIND_IP:-0.0.0.0}:18080:8080'
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
     logging:
@@ -23,4 +23,5 @@ services:
       options:
         max-size: '5m'
         max-file: '2'
-    # Import the image first. Web UI bound to NAS LAN address; no PIDs cgroup dependency.
+    # Optional AGENT_BIND_IP restricts the UI to one NAS interface.
+    # Keep port 18080 private; import the image before creating the project.
