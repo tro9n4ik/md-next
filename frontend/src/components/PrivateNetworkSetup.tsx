@@ -21,7 +21,7 @@ export default function PrivateNetworkSetup() {
   const busy = status?.phase === 'working' || start.isPending;
   return <section className="ui-card ui-panel space-y-5">
     <div><h2 className="font-semibold">Подключить домашний агент</h2><p className="mt-2 text-sm text-neutral-500">Панель подготовит сервер и персональный конфиг. Затем импортируйте его в контейнер на Synology/XPEnology x86-64. Настройка существующей сети сохраняется.</p></div>
-    <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">Экспериментальный модуль. Сертификат действует 7 дней, автоматическое продление пока не реализовано. На VPS и в firewall провайдера должны быть доступны TCP-порты 17000 и 17443.</p>
+    <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">Экспериментальный модуль. Агент 0.4 и новее автоматически продлевает сертификат через обновлённую панель. На VPS и в firewall провайдера должны быть доступны TCP-порты 17000 и 17443. Порт 443 нужен агенту для продления.</p>
     {status && <div role="status" className="space-y-2"><p className="text-sm">{status.message}</p>{status.phase === 'working' && <progress className="h-2 w-full accent-emerald-500" max={steps.length} value={Math.max(1, steps.indexOf(status.stage || '') + 1)} aria-label="Подготовка приватной сети" />}{status.error_code && <p className="text-xs text-red-600">{status.error_code}</p>}</div>}
     {(query.error || start.error) && <p role="alert" className="text-sm text-red-600">{(start.error || query.error)?.message}</p>}
     {status && !['ready', 'configured'].includes(status.phase) && <form className="space-y-4" onSubmit={e => { e.preventDefault(); start.mutate(); }}>

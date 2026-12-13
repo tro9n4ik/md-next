@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -33,16 +34,18 @@ type Bundle struct {
 	} `json:"certificates"`
 }
 type AgentStatus struct {
-	State     string     `json:"state"`
-	Message   string     `json:"message"`
-	Server    string     `json:"server"`
-	AgentID   string     `json:"agent_id"`
-	Expires   string     `json:"expires"`
-	Resources int        `json:"resources"`
-	Version   string     `json:"version"`
-	CSRF      string     `json:"csrf,omitempty"`
-	Targets   []Target   `json:"targets"`
-	Pending   []Resource `json:"pending"`
+	State          string     `json:"state"`
+	Message        string     `json:"message"`
+	Server         string     `json:"server"`
+	AgentID        string     `json:"agent_id"`
+	Expires        string     `json:"expires"`
+	Resources      int        `json:"resources"`
+	Version        string     `json:"version"`
+	CSRF           string     `json:"csrf,omitempty"`
+	Targets        []Target   `json:"targets"`
+	Pending        []Resource `json:"pending"`
+	Renewal        string     `json:"renewal"`
+	RenewalChecked string     `json:"renewal_checked"`
 }
 type Manager struct {
 	op              sync.Mutex
@@ -54,6 +57,8 @@ type Manager struct {
 	generation      int
 	status          AgentStatus
 	active          *Local
+	renewWake       chan struct{}
+	legacy          string
 }
 
 func randomID() string {
@@ -83,8 +88,25 @@ func writeAtomic(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	if err = os.Rename(name, path); err != nil {
+		return err
+	}
+	return syncDirectory(filepath.Dir(path))
 }
+
+func syncDirectory(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+func (m *Manager) close() { m.op.Lock(); defer m.op.Unlock(); m.stop() }
 func (m *Manager) stop() {
 	if m.cancel != nil {
 		m.cancel()
@@ -105,6 +127,10 @@ func (m *Manager) start(c Local) {
 		}
 	}
 	m.mu.Unlock()
+	select {
+	case m.renewWake <- struct{}{}:
+	default:
+	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancel = cancel
 	m.done = make(chan struct{})
@@ -158,7 +184,7 @@ func newManager(ctx context.Context, legacy, directory string) (*Manager, error)
 	if err = os.Chmod(directory, 0700); err != nil {
 		return nil, err
 	}
-	m := &Manager{ctx: ctx, directory: directory, frpc: "/usr/local/lib/md-next-private/frpc", status: AgentStatus{State: "needs_config", Message: "Вставьте конфиг из панели MD-Next", Version: version}}
+	m := &Manager{ctx: ctx, directory: directory, legacy: legacy, frpc: "/usr/local/lib/md-next-private/frpc", renewWake: make(chan struct{}, 1), status: AgentStatus{State: "needs_config", Message: "Вставьте конфиг из панели MD-Next", Version: version}}
 	path := legacy
 	if current := m.pointer("current"); current != "" {
 		path = filepath.Join(directory, current, "agent.json")
@@ -174,7 +200,7 @@ func (m *Manager) candidate(b Bundle) (Local, string, error) {
 	if b.Format != 1 {
 		return empty, "", errors.New("нужен комплект конфигурации из панели MD-Next")
 	}
-	path, err := os.MkdirTemp(m.directory, "cfg-")
+	path, err := os.MkdirTemp(m.directory, ".candidate-")
 	if err != nil {
 		return empty, "", err
 	}
@@ -200,7 +226,7 @@ func (m *Manager) candidate(b Bundle) (Local, string, error) {
 		if len(value) == 0 || len(value) > 16384 {
 			return empty, "", errors.New("неполный комплект сертификатов")
 		}
-		if err = os.WriteFile(filepath.Join(path, filename), []byte(value), 0600); err != nil {
+		if err = writeAtomic(filepath.Join(path, filename), []byte(value)); err != nil {
 			return empty, "", err
 		}
 		if err = os.Chmod(filepath.Join(path, filename), 0600); err != nil {
@@ -223,7 +249,7 @@ func (m *Manager) candidate(b Bundle) (Local, string, error) {
 		return empty, "", errors.New("сертификат истёк, ещё не действует или не подтверждён CA")
 	}
 	data, _ := json.Marshal(c)
-	if err = os.WriteFile(filepath.Join(path, "agent.json"), data, 0600); err != nil {
+	if err = writeAtomic(filepath.Join(path, "agent.json"), data); err != nil {
 		return empty, "", err
 	}
 	if err = os.Chmod(filepath.Join(path, "agent.json"), 0600); err != nil {
@@ -246,15 +272,41 @@ func (m *Manager) installLocked(b Bundle, validateOnly bool) error {
 		defer os.RemoveAll(path)
 		return nil
 	}
+	return m.installCandidateLocked(c, path)
+}
+
+func (m *Manager) installCandidateLocked(c Local, path string) error {
+	final := filepath.Join(m.directory, "cfg-"+randomID())
+	c.CAFile = filepath.Join(final, "ca.pem")
+	c.CertFile = filepath.Join(final, "agent.pem")
+	c.KeyFile = filepath.Join(final, "agent.key")
+	data, _ := json.Marshal(c)
+	if err := writeAtomic(filepath.Join(path, "agent.json"), data); err != nil {
+		os.RemoveAll(path)
+		return err
+	}
+	if err := os.Rename(path, final); err != nil {
+		os.RemoveAll(path)
+		return err
+	}
+	path = final
+	if err := syncDirectory(m.directory); err != nil {
+		return err
+	}
 	old := m.pointer("current")
 	if old != "" {
-		if err = writeAtomic(filepath.Join(m.directory, "previous"), []byte(old)); err != nil {
+		if err := writeAtomic(filepath.Join(m.directory, "previous"), []byte(old)); err != nil {
 			os.RemoveAll(path)
 			return err
 		}
 	}
-	if err = writeAtomic(filepath.Join(m.directory, "current"), []byte(filepath.Base(path))); err != nil {
-		os.RemoveAll(path)
+	if err := writeAtomic(filepath.Join(m.directory, "current"), []byte(filepath.Base(path))); err != nil {
+		if m.pointer("current") != filepath.Base(path) {
+			os.RemoveAll(path)
+		}
+		return err
+	}
+	if err := writeAtomic(filepath.Join(m.directory, "setup.complete"), []byte("1\n")); err != nil {
 		return err
 	}
 	m.stop()
@@ -310,14 +362,19 @@ type session struct {
 	expires time.Time
 }
 type Web struct {
-	manager  *Manager
-	password [32]byte
-	mu       sync.Mutex
-	sessions map[string]session
-	attempts map[string][]time.Time
+	manager       *Manager
+	password      [32]byte
+	mu            sync.Mutex
+	sessions      map[string]session
+	attempts      map[string][]time.Time
+	bootstrap     bool
+	bootstrapCSRF string
 }
 
 func newWeb(manager *Manager) (*Web, error) {
+	if !manager.configurationPresent() {
+		return &Web{manager: manager, bootstrap: true, bootstrapCSRF: randomID(), sessions: map[string]session{}, attempts: map[string][]time.Time{}}, nil
+	}
 	file := filepath.Join(manager.directory, "ui-password")
 	if _, err := os.Lstat(file); os.IsNotExist(err) {
 		if err = os.WriteFile(file, []byte(randomID()), 0600); err != nil {
@@ -331,7 +388,7 @@ func newWeb(manager *Manager) (*Web, error) {
 		return nil, err
 	}
 	data, err := os.ReadFile(file)
-	if err != nil || len(strings.TrimSpace(string(data))) < 24 {
+	if err != nil || len(strings.TrimSpace(string(data))) < 12 {
 		return nil, errors.New("неверный пароль веб-интерфейса")
 	}
 	return &Web{manager: manager, password: sha256.Sum256([]byte(strings.TrimSpace(string(data)))), sessions: map[string]session{}, attempts: map[string][]time.Time{}}, nil
@@ -361,6 +418,9 @@ func (h *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
 		io.WriteString(w, strings.ReplaceAll(webHTML, "{{nonce}}", nonce))
+		return
+	}
+	if h.handleBootstrap(w, r) {
 		return
 	}
 	if r.URL.Path == "/api/login" && r.Method == "POST" {
@@ -494,11 +554,14 @@ func (h *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 404, map[string]string{"error": "Страница не найдена"})
 }
 func serveWeb(ctx context.Context, address, legacy, directory string) error {
-	manager, err := newManager(ctx, legacy, directory)
+	local, cancel := context.WithCancel(ctx)
+	manager, err := newManager(local, legacy, directory)
 	if err != nil {
+		cancel()
 		return err
 	}
-	defer manager.stop()
+	defer func() { cancel(); manager.close() }()
+	go manager.renewLoop()
 	handler, err := newWeb(manager)
 	if err != nil {
 		return err

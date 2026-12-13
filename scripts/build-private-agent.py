@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import urllib.request
+import certifi
 
 ROOT=Path(__file__).resolve().parents[1]
 VERSION='0.72.0'
@@ -45,9 +46,12 @@ def build(output,go):
         env=dict(os.environ,GOOS='linux',GOARCH=arch,CGO_ENABLED='0',GOTOOLCHAIN='local')
         subprocess.run([go,'build','-trimpath','-ldflags=-s -w','-o',str(package/'private-agent'),'.'],
                        cwd=source,env=env,check=True)
-        for file in ('install.sh','md-next-private-agent.service','README.md','Dockerfile','.dockerignore','compose.yaml','compose.synology.yaml','XPENOLOGY.md'):
+        shutil.copyfile(certifi.where(),package/'ca-certificates.crt')
+        for file in ('install.sh','md-next-private-agent.service','README.md','Dockerfile','.dockerignore','compose.yaml','compose.synology.yaml','docker-compose.yml','XPENOLOGY.md','SYNOLOGY-QUICKSTART.ru.md','.env.example','prepare-folders.sh'):
             shutil.copyfile(source/file,package/file)
         shutil.copyfile(ROOT/'LICENSE',package/'LICENSE-MD-Next')
+        goroot=subprocess.check_output([go,'env','GOROOT'],text=True).strip()
+        shutil.copyfile(Path(goroot)/'LICENSE',package/'LICENSE-Go')
         # FRP's upstream Apache license is shipped in its source repository.
         (package/'LICENSE-FRP').write_bytes(download(f'https://raw.githubusercontent.com/fatedier/frp/v{VERSION}/LICENSE'))
         (package/'frpc').chmod(0o755);(package/'private-agent').chmod(0o755);(package/'install.sh').chmod(0o755)

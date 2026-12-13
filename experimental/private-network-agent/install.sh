@@ -13,7 +13,7 @@ for name in agent.json agent.pem agent.key ca.pem; do
   [[ -f "$bundle/$name" && ! -L "$bundle/$name" ]] || { echo "Отсутствует обычный файл $name" >&2; exit 1; }
 done
 [[ -x "$agent" && -x "$frpc" ]] || { echo 'Нужны исполняемые Linux-бинарники' >&2; exit 1; }
-[[ $("$agent" -version) == '0.3.0-dev' ]] || { echo 'Неподдерживаемая версия агента' >&2; exit 1; }
+[[ $("$agent" -version) == '0.4.0' ]] || { echo 'Нужен агент 0.4.0' >&2; exit 1; }
 [[ $("$frpc" -v) == '0.72.0' ]] || { echo 'Нужен frpc 0.72.0' >&2; exit 1; }
 # Refuse replacement of an existing installation. Upgrades require a separate transaction.
 for target in /etc/md-next-private /usr/local/lib/md-next-private /etc/systemd/system/md-next-private-agent.service; do

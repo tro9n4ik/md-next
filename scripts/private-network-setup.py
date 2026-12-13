@@ -262,7 +262,7 @@ def material(manifest,primary):
     if pending.exists():
         if pending.is_symlink():raise Error('PNA_OCCUPIED')
         shutil.rmtree(pending)
-    prepare(pending,primary_url=primary,targets=[{'domain':'device-1.private.invalid','address':parameters['local_address'],
+    prepare(pending,primary_url=primary,retain_issuer=True,targets=[{'domain':'device-1.private.invalid','address':parameters['local_address'],
         'port':parameters['local_port'],'protocol':parameters['scheme']}])
     with closing(sqlite3.connect(pending/'server/registry.db')) as database:
         database.execute('UPDATE agents SET name=?',(parameters['name'],));database.commit()
@@ -505,6 +505,7 @@ def worker():
                 from app.services.crypto import encrypt_secret
                 certificate=x509.load_pem_x509_certificate((folder/'agent/agent.pem').read_bytes())
                 metadata={'managed_setup':1,'device_management':1,'ui_url':'http://'+manifest['parameters']['agent_address']+':18080',
+                    'renewal_enabled':bool((folder/'server/ca.key').exists()),
                     'expires_at':certificate.not_valid_after_utc.isoformat(),
                     'bundle_encrypted':encrypt_secret(json.dumps(agent),installation_secret=secret)}
                 if not feature_enabled():raise Error('PNA_DISABLED')

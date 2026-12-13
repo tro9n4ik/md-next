@@ -1,5 +1,7 @@
 """Full first setup only in a disposable GitHub runner; never a production server."""
 import hashlib
+from datetime import datetime,timedelta,timezone
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import importlib.util
 import io
 import json
@@ -8,6 +10,7 @@ from pathlib import Path
 import shutil
 import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -37,7 +40,7 @@ def test_real_private_setup_retry_permissions_and_agent():
     units=Path('/etc/systemd/system')
     unrelated_chain='MDPN_TEST_'+identity[:12]
     unrelated_created=False
-    worker=None;agent=None;target=None;hosts_line='127.0.0.1 '+host+' # '+identity+'\n'
+    worker=None;agent=None;target=None;renew_server=None;hosts_line='127.0.0.1 '+host+' # '+identity+'\n'
 
     def command(*args,check=True):return subprocess.run(list(map(str,args)),capture_output=True,text=True,timeout=90,check=check)
     def wait(predicate,seconds=75):
@@ -165,7 +168,8 @@ def test_real_private_setup_retry_permissions_and_agent():
         config=bundle['config']
         for field,file in (('ca_file','ca.pem'),('cert_file','agent.pem'),('key_file','agent.key')):config[field]=str(state/'bundle/agent'/file)
         config['frpc']=str(frpc);config_file=lab/'agent.json';worker.write(config_file,config)
-        agent=subprocess.Popen([os.environ['MDNEXT_TEST_PRIVATE_AGENT'],'-config',str(config_file)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        agent_state=lab/'agent-state'
+        agent=subprocess.Popen([os.environ['MDNEXT_TEST_PRIVATE_AGENT'],'-config',str(config_file),'-state',str(agent_state)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         def connected():
             with sqlite3.connect(registry) as db:return db.execute('SELECT last_seen FROM agents').fetchone()[0]
         wait(connected)
@@ -195,8 +199,71 @@ def test_real_private_setup_retry_permissions_and_agent():
         worker.verify_services(state/'bundle','https://'+host)
         assert hashlib.sha256((state/'bundle/agent/agent.key').read_bytes()).hexdigest()==key_hash
         for name in worker.NAMES:assert command('systemctl','is-enabled',name).stdout.strip()=='enabled'
+        # A legacy NAS returns after its client certificate expired. Its old
+        # bootstrap had discarded the CA key. Recover over separately verified
+        # public HTTPS, rotate only private services, preserve key and ACLs.
+        agent.terminate();agent.wait(timeout=15);agent=None
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes,serialization
+        from cryptography.x509.oid import NameOID,ExtendedKeyUsageOID
+        from app.services.private_access import pki
+        material=state/'bundle'
+        ca=x509.load_pem_x509_certificate((material/'server/ca.pem').read_bytes())
+        ca_key=serialization.load_pem_private_key((material/'server/ca.key').read_bytes(),None)
+        client_key=serialization.load_pem_private_key((material/'agent/agent.key').read_bytes(),None)
+        now=datetime.now(timezone.utc)
+        expired=(x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,config['agent_id'])]))
+            .issuer_name(ca.subject).public_key(client_key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now-timedelta(days=9)).not_valid_after(now-timedelta(days=2))
+            .add_extension(x509.BasicConstraints(ca=False,path_length=None),True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]),False).sign(ca_key,hashes.SHA256()))
+        worker.write(material/'agent/agent.pem',expired.public_bytes(serialization.Encoding.PEM))
+        (material/'server/ca.key').unlink()
+        spec=importlib.util.spec_from_file_location('disposable_renewal',repo/'scripts/private-certificate-renew.py')
+        renewal=importlib.util.module_from_spec(spec);spec.loader.exec_module(renewal)
+        public=pki.issue_pair(uuid.uuid4().hex,(host,))
+        for name in ('ca.pem','server.pem','server.key'):worker.write(lab/('public-'+name),public[name])
+        requests=[]
+        class RenewHandler(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_POST(self):
+                try:
+                    assert self.path=='/api/v1/private-networks/agent/renew'
+                    value=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                    value['credential']=self.headers['Authorization'].removeprefix('Bearer ')
+                    result=renewal.Renewal(worker).renew(value);requests.append(True)
+                    data=json.dumps(result).encode();self.send_response(200)
+                except Exception as error:
+                    requests.append(getattr(error,'code',type(error).__name__))
+                    data=b'{}';self.send_response(503)
+                self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+        renew_server=ThreadingHTTPServer(('127.0.0.1',443),RenewHandler)
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(lab/'public-server.pem',lab/'public-server.key')
+        renew_server.socket=context.wrap_socket(renew_server.socket,server_side=True)
+        threading.Thread(target=renew_server.serve_forever,daemon=True).start()
+        previous_policy=(access/'access.json').read_bytes()
+        with sqlite3.connect(registry) as db:db.execute('UPDATE agents SET last_seen=NULL')
+        agent=subprocess.Popen([os.environ['MDNEXT_TEST_PRIVATE_AGENT'],'-config',str(config_file),'-state',str(agent_state)],
+            env=dict(os.environ,SSL_CERT_FILE=str(lab/'public-ca.pem')),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        wait(connected,seconds=90)
+        assert requests and requests[0] is True,requests
+        current=worker.read(state/'certificate-renewal/current.json')
+        assert current['ca_pem']!=ca.public_bytes(serialization.Encoding.PEM).decode()
+        assert x509.load_pem_x509_certificate(current['certificate_pem'].encode()).not_valid_after_utc>now+timedelta(days=89)
+        assert hashlib.sha256((material/'agent/agent.key').read_bytes()).hexdigest()==key_hash
+        assert (access/'access.json').read_bytes()==previous_policy
+        assert worker.read(access/'management.json')['renewal_enabled'] is True
+        assert not (state/'certificate-renewal/pending.json').exists()
+        wait(listening)
+        with socket.create_connection(('127.0.0.1',17600),timeout=4) as connection:
+            connection.sendall(b'\x05\x01\x02');assert exact(connection,2)==b'\x05\x02'
+            connection.sendall(b'\x01\x03lab\x0alab-secret');assert exact(connection,2)==b'\x01\x00'
+            connection.sendall(b'\x05\x01\x00\x01'+socket.inet_aton('198.18.255.1')+parameters['local_port'].to_bytes(2,'big'))
+            assert exact(connection,10)[1]==0
+            connection.sendall(b'after-renewal');assert exact(connection,13)==b'after-renewal'
     finally:
         if agent:agent.terminate();agent.wait(timeout=15)
+        if renew_server:renew_server.shutdown();renew_server.server_close()
         if target:target.close()
         if worker and (state/'manifest.json').exists():
             manifest=worker.read(state/'manifest.json')

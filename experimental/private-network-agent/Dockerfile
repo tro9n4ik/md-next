@@ -3,6 +3,7 @@
 FROM scratch
 COPY private-agent /private-agent
 COPY frpc /usr/local/lib/md-next-private/frpc
+COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 USER 65532:65532
 VOLUME ["/etc/md-next-private", "/var/lib/md-next-agent", "/tmp"]
 EXPOSE 8080

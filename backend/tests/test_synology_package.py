@@ -27,7 +27,7 @@ def public_input(tmp_path,monkeypatch):
     monkeypatch.setattr(module,'IMAGE_SHA256',digest)
     for name in module.PUBLIC:(source/name).write_bytes(b'public fixture')
     (source/module.IMAGE).write_bytes(image)
-    (source/'IMAGE-PROVENANCE.json').write_text(json.dumps({'image_archive_sha256':digest,
+    (source/'IMAGE-PROVENANCE.json').write_text(json.dumps({'agent_version':'0.4.0','image_archive_sha256':digest,
         'includes_personal_configuration':False,'includes_runtime_management_state':False}))
     return module,source
 
@@ -50,7 +50,7 @@ def test_zip_has_standard_compose_empty_folders_and_unchanged_image(public_input
             digest,name=line.split('  ',1)
             assert hashlib.sha256(archive.read(name)).hexdigest()==digest
         compose=yaml.safe_load(archive.read('docker-compose.yml'))['services']['private-agent']
-        assert compose['ports']==['${AGENT_BIND_IP:-0.0.0.0}:18080:8080']
+        assert compose['ports']==['${AGENT_BIND_IP:-0.0.0.0}:${AGENT_UI_PORT:-18080}:8080']
         assert compose['user']=='65532:65532' and compose['read_only'] and compose['cap_drop']==['ALL']
     assert result['zip_sha256'] in (output/'SHA256SUMS').read_text()
     assert b'\r' not in (output/'SHA256SUMS').read_bytes()
@@ -76,13 +76,13 @@ def test_legacy_compose_alias_matches_canonical_template():
 def test_real_compose_interpolates_default_and_custom_bind_address():
     source=ROOT/'experimental/private-network-agent'
     for address in (None,'192.0.2.7'):
-        environment=dict(os.environ);environment.pop('AGENT_BIND_IP',None)
-        if address:environment['AGENT_BIND_IP']=address
+        environment=dict(os.environ);environment.pop('AGENT_BIND_IP',None);environment.pop('AGENT_UI_PORT',None)
+        if address:environment.update(AGENT_BIND_IP=address,AGENT_UI_PORT='18081')
         result=subprocess.run(['docker','compose','--project-directory',str(source),'-f',str(source/'docker-compose.yml'),
             'config','--format','json'],env=environment,capture_output=True,text=True,check=True,timeout=30)
         config=json.loads(result.stdout)['services']['private-agent']
         port=config['ports'][0]
-        assert port['host_ip']==(address or '0.0.0.0') and str(port['published'])=='18080' and port['target']==8080
+        assert port['host_ip']==(address or '0.0.0.0') and str(port['published'])==('18081' if address else '18080') and port['target']==8080
 
 
 @pytest.mark.skipif(os.name!='posix' or not hasattr(os,'geteuid') or os.geteuid()!=0,reason='root-only directory ownership check')

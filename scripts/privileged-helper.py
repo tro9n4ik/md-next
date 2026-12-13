@@ -120,6 +120,13 @@ def execute(args):
 
 def dispatch(request):
     operation = request.get('operation')
+    if operation=='private-certificate-renew':
+        if set(request)!={'operation','request'} or not isinstance(request['request'],dict):raise ValueError('Invalid certificate request')
+        payload=json.dumps(request['request']).encode()
+        if len(payload)>32768:raise ValueError('Certificate request too large')
+        result=subprocess.run(['/opt/md-next/backend/venv/bin/python','-I',str(LIB/'private-certificate-renew.py')],
+            input=payload,capture_output=True,timeout=60)
+        return [result.returncode,result.stdout.decode('utf-8'),'']
     if operation in {'private-setup-status','private-setup-start'}:
         if set(request) != ({'operation'} if operation=='private-setup-status' else {'operation','parameters'}):
             raise ValueError('Invalid private setup request')
