@@ -73,7 +73,9 @@ def main(output):
         agent_sha256=sha(source/'private-agent'),frpc_sha256=sha(source/'frpc'),
         public_trust_store_sha256=sha(source/'ca-certificates.crt'),
         includes_personal_configuration=False,includes_runtime_management_state=False)
-    if details['source_modified']:raise RuntimeError('Сборка требует чистые отслеживаемые исходники')
+    if details['source_modified']:
+        changed=subprocess.check_output(['git','diff','--name-only'],cwd=ROOT,text=True).splitlines()
+        raise RuntimeError('Сборка требует чистые отслеживаемые исходники: '+', '.join(changed))
     (public/'IMAGE-PROVENANCE.json').write_text(json.dumps(details,indent=2)+'\n')
     for name in ('LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go','LICENSE-certifi'):shutil.copyfile(source/name,public/name)
     command('sudo','--preserve-env=GITHUB_ACTIONS',shutil.which('python') or 'python3',ROOT/'scripts/test-synology-image.py')
