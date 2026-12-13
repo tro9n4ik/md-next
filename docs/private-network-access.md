@@ -17,7 +17,7 @@ UDP и произвольный доступ ко всей LAN не предос
 ## Первое подключение на собственном VPS
 
 1. В настройках панели включите «Приватные сети» и откройте этот раздел.
-2. Нажмите «Скачать агент». [Готовый архив Synology/XPEnology x86-64](https://github.com/tro9n4ik/md-next/releases/download/private-agent-synology-0.3.0-dev/md-next-private-agent-synology-amd64.zip)
+2. Нажмите «Скачать агент». [Готовый архив Synology/XPEnology x86-64](https://github.com/tro9n4ik/md-next/releases/download/private-agent-synology-0.4.0/md-next-private-agent-synology-amd64.zip)
    содержит образ Docker, Compose и инструкцию; сборка на NAS не нужна.
 3. В мастере укажите имя сети, локальный IP NAS и первое устройство (имя, локальный
    IP, TCP-порт, HTTP/HTTPS). Первым устройством может быть сам DSM.

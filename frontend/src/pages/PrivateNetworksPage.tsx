@@ -13,7 +13,7 @@ import { request, saveFile } from '../utils/operations';
 
 type Resource = { id: number; name: string; domain: string; address: string; port: number; enabled: boolean; client_ids: number[]; scheme?: 'http' | 'https'; pending_approval?: boolean; local_address?: string; local_port?: number };
 type Overview = { available: boolean; revision: number; agent: null | { name: string; online: boolean; version: string | null; last_seen: number | null; ui_url: string | null; expires_at: string | null; recovery_available: boolean; ui_password_available?: boolean; renewal_enabled?: boolean }; resources: Resource[]; clients: { id: number; name: string; eligible: boolean }[] };
-const agentDownload = 'https://github.com/tro9n4ik/md-next/releases/download/private-agent-synology-0.3.0-dev/md-next-private-agent-synology-amd64.zip';
+const agentDownload = 'https://github.com/tro9n4ik/md-next/releases/download/private-agent-synology-0.4.0/md-next-private-agent-synology-amd64.zip';
 const endpoint = '/api/v1/private-networks';
 
 export default function PrivateNetworksPage() {
