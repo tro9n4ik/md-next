@@ -23,7 +23,7 @@ jobs:
       - run: go build -trimpath -o "$RUNNER_TEMP/private-agent" .
         working-directory: experimental/private-network-agent
       - name: Первичная настройка, прерывание, mTLS FRP, ACL и отзыв доступа
-        run: sudo --preserve-env=GITHUB_ACTIONS env "PATH=$PATH" MDNEXT_RUN_PRIVATE_SETUP_TEST=1 "MDNEXT_TEST_PRIVATE_AGENT=$RUNNER_TEMP/private-agent" python -m pytest tests/test_private_network_setup_systemd.py -q --tb=short
+        run: sudo --preserve-env=GITHUB_ACTIONS env "PATH=$PATH" MDNEXT_RUN_PRIVATE_SETUP_TEST=1 "MDNEXT_TEST_PRIVATE_AGENT=$RUNNER_TEMP/private-agent" python -m pytest tests/test_private_network_setup_systemd.py tests/test_synology_package.py -q --tb=short
         working-directory: backend
   kedrlink-installer:
     runs-on: ubuntu-latest
