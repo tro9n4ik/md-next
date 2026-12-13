@@ -1,7 +1,24 @@
 version: '3.8'
 services:
+  prepare-storage:
+    image: md-next-private-agent:synology-0.4.0
+    entrypoint: ['/private-agent', '-prepare-storage']
+    user: '0:0'
+    network_mode: none
+    read_only: true
+    restart: 'no'
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    security_opt: ['no-new-privileges:true']
+    volumes:
+      - .:/bootstrap:ro
+      - ./config:/etc/md-next-private:rw
+      - ./management:/var/lib/md-next-agent:rw
   private-agent:
-    image: md-next-private-agent:synology-0.3.0-dev
+    image: md-next-private-agent:synology-0.4.0
+    depends_on:
+      prepare-storage:
+        condition: service_completed_successfully
     restart: unless-stopped
     init: true
     user: '65532:65532'
@@ -15,7 +32,7 @@ services:
       - ./config:/etc/md-next-private:ro
       - ./management:/var/lib/md-next-agent:rw
     ports:
-      - '${AGENT_BIND_IP:-0.0.0.0}:18080:8080'
+      - '${AGENT_BIND_IP:-0.0.0.0}:${AGENT_UI_PORT:-18080}:8080'
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
     logging:

@@ -130,6 +130,9 @@ func TestApproveOnlyPendingAddressAndPersist(t *testing.T) {
 }
 func TestWebAuthCSRFAndBrokenConfigRecovery(t *testing.T) {
 	m := testManager(t)
+	if err := os.WriteFile(m.legacy, []byte("broken config"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	web, err := newWeb(m)
 	if err != nil {
 		t.Fatal(err)

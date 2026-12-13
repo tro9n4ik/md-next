@@ -1,4 +1,4 @@
-"""Repackage the audited Synology image; never build an image or read runtime data."""
+"""Package an explicitly verified public image; never read runtime data."""
 import argparse
 import hashlib
 import json
@@ -10,8 +10,9 @@ ROOT=Path(__file__).resolve().parents[1]
 SOURCE=ROOT/'experimental/private-network-agent'
 IMAGE='md-next-private-agent-synology-amd64-image.tar'
 BUNDLE='md-next-private-agent-synology-amd64.zip'
-IMAGE_SHA256='202c141281376f8c4535531393e9b31e422c24e5f02770bfb6f0e8ae993e81bf'
-PUBLIC=(IMAGE,'IMAGE-PROVENANCE.json','TEST-RESULTS.json','LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go')
+IMAGE_SHA256=None
+VERSION='0.4.0'
+PUBLIC=(IMAGE,'IMAGE-PROVENANCE.json','TEST-RESULTS.json','LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go','LICENSE-certifi')
 TEMPLATES={'docker-compose.yml':'docker-compose.yml','prepare-folders.sh':'prepare-folders.sh',
     '.env.example':'.env.example','README.ru.md':'SYNOLOGY-QUICKSTART.ru.md'}
 
@@ -19,7 +20,7 @@ TEMPLATES={'docker-compose.yml':'docker-compose.yml','prepare-folders.sh':'prepa
 def sha(data):return hashlib.sha256(data).hexdigest()
 
 
-def build(source,output):
+def build(source,output,*,expected_image_sha256=None):
     source=Path(source).resolve();output=Path(output).absolute()
     payload={}
     for name in PUBLIC:
@@ -27,17 +28,19 @@ def build(source,output):
         if path.is_symlink() or not path.is_file():raise ValueError('Нужны исходные публичные файлы выпуска: '+name)
         payload[name]=path.read_bytes()
     provenance=json.loads(payload['IMAGE-PROVENANCE.json'])
-    if sha(payload[IMAGE])!=IMAGE_SHA256 or provenance.get('image_archive_sha256')!=IMAGE_SHA256:
+    expected=expected_image_sha256 or IMAGE_SHA256
+    if not expected or sha(payload[IMAGE])!=expected or provenance.get('image_archive_sha256')!=expected:
         raise ValueError('Образ отличается от проверенного выпуска; перепаковка остановлена')
+    if provenance.get('agent_version')!=VERSION:raise ValueError('Версия образа не соответствует Compose-файлу')
     if provenance.get('includes_personal_configuration') is not False or provenance.get('includes_runtime_management_state') is not False:
         raise ValueError('Не подтверждено отсутствие персональных данных в образе')
     for name,template in TEMPLATES.items():
         payload[name]=(SOURCE/template).read_text('utf-8').replace('\r\n','\n').encode('utf-8')
     if b'192.168.1.102' in payload['docker-compose.yml']:raise ValueError('Compose содержит адрес конкретного NAS')
     payload['PACKAGING.json']=(json.dumps({'revision':'2026-12-13','image_unchanged':True,
-        'image_sha256':IMAGE_SHA256,'directories':['config/','management/'],
+        'version':VERSION,'image_sha256':expected,'directories':['config/','management/'],
         'compose':'docker-compose.yml','bind_default':'0.0.0.0','bind_override':'AGENT_BIND_IP',
-        'permissions':'Run sudo sh prepare-folders.sh after extraction; ZIP ownership is not portable'},indent=2)+'\n').encode()
+        'port_override':'AGENT_UI_PORT','permissions':'One-shot network-isolated prepare-storage service; only directory ownership/mode'},indent=2)+'\n').encode()
     manifest=''.join(sha(data)+'  '+name+'\n' for name,data in sorted(payload.items()))
     payload['SHA256SUMS']=manifest.encode('ascii')
     output.mkdir(mode=0o700,parents=False,exist_ok=False)
@@ -56,12 +59,13 @@ def build(source,output):
     # The inner manifest covers ZIP contents; the external one also covers ZIP.
     digest=sha((output/BUNDLE).read_bytes())
     (output/'SHA256SUMS').write_bytes((manifest+digest+'  '+BUNDLE+'\n').encode('ascii'))
-    return {'zip_sha256':digest,'image_sha256':IMAGE_SHA256,'files':sorted(payload),'directories':['config/','management/']}
+    return {'zip_sha256':digest,'image_sha256':expected,'files':sorted(payload),'directories':['config/','management/']}
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input',type=Path,required=True,help='Публичные файлы уже проверенного выпуска')
     parser.add_argument('--output',type=Path,required=True,help='Новый каталог; существующий не перезаписывается')
+    parser.add_argument('--expected-image-sha256',required=True,help='SHA-256 проверенного образа из сборки')
     args=parser.parse_args()
-    print(json.dumps(build(args.input,args.output)))
+    print(json.dumps(build(args.input,args.output,expected_image_sha256=args.expected_image_sha256)))

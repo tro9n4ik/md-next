@@ -4,7 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: md-next-private-agent:0.3.0-dev
+    image: md-next-private-agent:0.4.0
     restart: unless-stopped
     init: true
     user: '65532:65532'

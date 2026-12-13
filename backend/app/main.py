@@ -203,6 +203,8 @@ app.include_router(events_router)
 app.include_router(cdn_router)
 from app.api.private_networks import router as private_networks_router
 app.include_router(private_networks_router)
+from app.api.private_agent import router as private_agent_router
+app.include_router(private_agent_router)
 
 @app.get("/")
 async def root():

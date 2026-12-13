@@ -2,3 +2,4 @@
 !Dockerfile
 !private-agent
 !frpc
+!ca-certificates.crt

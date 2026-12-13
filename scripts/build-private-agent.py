@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import io
+import importlib.metadata
 import json
 import os
 from pathlib import Path
@@ -9,9 +10,16 @@ import shutil
 import subprocess
 import tarfile
 import urllib.request
+import certifi
 
 ROOT=Path(__file__).resolve().parents[1]
 VERSION='0.72.0'
+# Digests verified against the official GitHub Release asset metadata.
+# Pinned together with VERSION; builds do not depend on anonymous API quotas.
+FRP_SHA256={
+    'amd64':'daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804',
+    'arm64':'02180b857480302fd934e9ddbd50fe2f73229f99062f88756abc6de9df5e95cf',
+}
 
 
 def download(url):
@@ -22,18 +30,12 @@ def download(url):
 def build(output,go):
     output=output.resolve()
     output.mkdir(mode=0o700,parents=False,exist_ok=False)
-    release=json.loads(download(f'https://api.github.com/repos/fatedier/frp/releases/tags/v{VERSION}'))
-    assets={a['name']:a for a in release['assets']}
     checksums={}
     for arch in ('amd64','arm64'):
         name=f'frp_{VERSION}_linux_{arch}.tar.gz'
-        asset=assets[name]
-        digest=asset.get('digest','')
-        if digest.startswith('sha256:'):expected=digest.removeprefix('sha256:')
-        else:
-            sums=download(next(a['browser_download_url'] for n,a in assets.items() if 'checksums' in n.lower())).decode()
-            expected=next(line.split()[0] for line in sums.splitlines() if line.split()[-1].lstrip('*')==name)
-        blob=download(asset['browser_download_url'])
+        url=f'https://github.com/fatedier/frp/releases/download/v{VERSION}/{name}'
+        expected=FRP_SHA256[arch]
+        blob=download(url)
         if hashlib.sha256(blob).hexdigest()!=expected:raise ValueError('SHA-256 FRP не совпадает')
         package=output/f'md-next-private-agent-linux-{arch}'
         package.mkdir()
@@ -45,14 +47,20 @@ def build(output,go):
         env=dict(os.environ,GOOS='linux',GOARCH=arch,CGO_ENABLED='0',GOTOOLCHAIN='local')
         subprocess.run([go,'build','-trimpath','-ldflags=-s -w','-o',str(package/'private-agent'),'.'],
                        cwd=source,env=env,check=True)
-        for file in ('install.sh','md-next-private-agent.service','README.md','Dockerfile','.dockerignore','compose.yaml','compose.synology.yaml','XPENOLOGY.md'):
+        shutil.copyfile(certifi.where(),package/'ca-certificates.crt')
+        distribution=importlib.metadata.distribution('certifi')
+        license_file=next(file for file in distribution.files if str(file).endswith('/licenses/LICENSE'))
+        shutil.copyfile(distribution.locate_file(license_file),package/'LICENSE-certifi')
+        for file in ('install.sh','md-next-private-agent.service','README.md','Dockerfile','.dockerignore','compose.yaml','compose.synology.yaml','docker-compose.yml','XPENOLOGY.md','SYNOLOGY-QUICKSTART.ru.md','.env.example','prepare-folders.sh'):
             shutil.copyfile(source/file,package/file)
         shutil.copyfile(ROOT/'LICENSE',package/'LICENSE-MD-Next')
+        goroot=subprocess.check_output([go,'env','GOROOT'],text=True).strip()
+        shutil.copyfile(Path(goroot)/'LICENSE',package/'LICENSE-Go')
         # FRP's upstream Apache license is shipped in its source repository.
         (package/'LICENSE-FRP').write_bytes(download(f'https://raw.githubusercontent.com/fatedier/frp/v{VERSION}/LICENSE'))
         (package/'frpc').chmod(0o755);(package/'private-agent').chmod(0o755);(package/'install.sh').chmod(0o755)
         provenance={'frp_version':VERSION,'frp_archive_sha256':expected,
-            'frp_source':asset['browser_download_url'],'architecture':arch}
+            'frp_source':url,'architecture':arch}
         (package/'BUILD.json').write_text(json.dumps(provenance,indent=2),encoding='utf-8')
         manifest={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(package.iterdir())}
         (package/'SHA256SUMS').write_text(''.join(f'{h}  {n}\n' for n,h in manifest.items()),encoding='ascii')

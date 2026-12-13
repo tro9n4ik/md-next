@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "0.3.0-dev"
+const version = "0.4.0"
 
 func resourceName(id int) string { return fmt.Sprintf("resource-%d", id) }
 
@@ -204,6 +204,7 @@ func runObserved(ctx context.Context, c Local, report func(string, string, int),
 	}
 }
 func main() {
+	prepare := flag.Bool("prepare-storage", false, "Подготовить только каталоги данных контейнера и завершить работу")
 	path := flag.String("config", "", "Локальная конфигурация агента (секретный файл)")
 	showVersion := flag.Bool("version", false, "Версия агента")
 	check := flag.Bool("check", false, "Проверить конфигурацию без запуска туннеля")
@@ -211,6 +212,12 @@ func main() {
 	web := flag.String("web-listen", "", "Адрес локального веб-интерфейса")
 	state := flag.String("state", "/var/lib/md-next-agent", "Каталог настроек веб-интерфейса")
 	flag.Parse()
+	if *prepare {
+		if err := prepareStorage("/bootstrap", "/etc/md-next-private", "/var/lib/md-next-agent"); err != nil {
+			log.Fatal("Не удалось подготовить каталоги агента: ", err)
+		}
+		return
+	}
 	if *showVersion {
 		fmt.Println(version)
 		return
@@ -221,6 +228,21 @@ func main() {
 		if err := serveWeb(ctx, *web, *path, *state); err != nil {
 			log.Fatal(err)
 		}
+		return
+	}
+	if !*check && !*online {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		manager, err := newManager(ctx, *path, *state)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if manager.active == nil {
+			log.Fatal("Не найден конфиг агента. Импортируйте персональный комплект")
+		}
+		go manager.renewLoop()
+		<-ctx.Done()
+		manager.close()
 		return
 	}
 	c, err := loadLocal(*path)

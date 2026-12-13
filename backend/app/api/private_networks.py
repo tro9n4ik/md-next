@@ -9,6 +9,7 @@ import hashlib
 import sqlite3
 import time
 import ipaddress
+import re
 from typing import Literal
 
 from fastapi import APIRouter,Depends,HTTPException,Response
@@ -36,6 +37,11 @@ async def owner(user=Depends(require_admin)):
 router=APIRouter(prefix='/api/v1/private-networks',tags=['Приватные сети'],dependencies=[Depends(owner)])
 
 FEATURE_KEY='private_networks.enabled'
+
+def local_password_agent(version):
+    match=re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:[-+][A-Za-z0-9.-]+)?',version or '')
+    return bool(match and tuple(map(int,match.groups()))>=(0,4,0))
+
 async def require_feature(db=Depends(get_db)):
     row=await db.get(Setting,FEATURE_KEY)
     if row is None or row.value!='true':raise HTTPException(409,'Приватные сети выключены. Включите модуль в настройках панели')
@@ -157,7 +163,8 @@ async def overview(response:Response,db=Depends(get_db)):
         'agent':{'name':status['name'] if status else 'Домашний агент','online':bool(status and not status['revoked'] and status['last_seen'] and time.time()-status['last_seen']<30),
                  'last_seen':status['last_seen'] if status else None,'version':status['version'] if status else None,
                  'ui_url':metadata.get('ui_url'),'expires_at':metadata.get('expires_at'),'recovery_available':bool(metadata.get('bundle_encrypted')),
-                 'ui_password_available':bool(metadata.get('ui_password_encrypted'))},
+                 'renewal_enabled':bool(metadata.get('renewal_enabled') and status and local_password_agent(status.get('version'))),
+                 'ui_password_available':bool(metadata.get('ui_password_encrypted') and not (status and local_password_agent(status.get('version'))))},
         'resources':[{'id':r['id'],'name':r.get('name') or 'Локальный ресурс','domain':r['domain'],'address':r['virtual_ip'],
                       'port':r['public_port'],'scheme':r.get('scheme','http'),'local_address':r.get('local_address'),
                       'local_port':r.get('local_port'),'pending_approval':bool(r.get('local_address') and (r['local_address'],r['local_port']) not in approved),

@@ -13,7 +13,7 @@ from .transport import Binding, fixed_outbounds, server_config
 
 
 def prepare(output: Path, *, primary_url: str, targets: list[dict], control_port: int=17443,
-            relay_control_port: int=17000, first_resource_port: int=18000) -> Path:
+            relay_control_port: int=17000, first_resource_port: int=18000,retain_issuer: bool=False) -> Path:
     """В этом MVP единственный endpoint — основной сервер, выбора выходной ноды нет."""
     u=urlsplit(primary_url)
     if (u.scheme!='https' or not u.hostname or u.username or u.password or u.query or u.fragment
@@ -41,13 +41,14 @@ def prepare(output: Path, *, primary_url: str, targets: list[dict], control_port
         registry=Registry(server_dir/'registry.db')
         now=time.time()
         identity,credential=registry.enroll(registry.invite(now=now),'Домашняя сеть',now=now)
-        pair=issue_pair(identity,(hostname,))
+        pair=issue_pair(identity,(hostname,),retain_issuer=retain_issuer)
         def write(path,data):
             with path.open('xb') as f:f.write(data)
             path.chmod(0o600)
         def write_json(path,value):write(path,json.dumps(value,ensure_ascii=False,indent=2).encode())
         for name in ('agent.pem','agent.key','ca.pem'):write(agent_dir/name,pair[name])
         for name in ('server.pem','server.key','ca.pem'):write(server_dir/name,pair[name])
+        if retain_issuer:write(server_dir/'ca.key',pair['ca.key'])
         (server_dir/'registry.db').chmod(0o600)
         authority=f'[{hostname}]' if ':' in hostname else hostname
         local={'control_url':f'https://{authority}:{control_port}/v1/config',
@@ -69,7 +70,7 @@ def prepare(output: Path, *, primary_url: str, targets: list[dict], control_port
              'На домашний сервер переносится только каталог agent. Серверные ключи остаются на основном сервере.\n'
              'Маршрут: VPN-клиент → основной сервер → домашний агент. Выходные ноды не участвуют.\n'
              'Это экспериментальный комплект. Серверный ACL-шлюз и настройка интеграции устанавливаются отдельно.\n'
-             'Сертификаты действуют 7 дней; автоматическая ротация пока не реализована.\n').encode())
+             'Сертификат агента действует 90 дней; автоматическое продление требует новой панели и агента 0.4.\n').encode())
         return output
     except Exception:
         shutil.rmtree(output)
