@@ -3,6 +3,9 @@ import ssl
 import threading
 import time
 import urllib.request
+import hashlib
+from pathlib import Path
+import sqlite3
 
 import pytest
 from app.services.private_access.control import Configuration, make_server
@@ -35,6 +38,59 @@ def test_dynamic_resources_fail_closed_and_reload(tmp_path):
     resource['enabled']=False;policy['revision']=4;path.write_text(json.dumps(policy))
     assert config.snapshot('agent')['resources']==[]
     path.write_text('{');assert config.snapshot('agent') is None
+
+
+def test_missing_registry_is_not_recreated_by_a_running_service(tmp_path):
+    path=tmp_path/'agents.db';registry=Registry(path)
+    path.rename(tmp_path/'preserved.db')
+    with pytest.raises(sqlite3.OperationalError):registry.heartbeat('a'*32,'b'*64,'0.4.0',now=time.time())
+    assert not path.exists()
+    with pytest.raises(sqlite3.OperationalError):Registry(path,create=False)
+    assert not path.exists()
+
+
+def test_config_watcher_detects_atomic_changes_even_with_preserved_mtime(tmp_path):
+    from app.services.private_access.control import watch_configuration
+    from types import SimpleNamespace
+    path=tmp_path/'control.json';path.write_bytes(b'old')
+    stamp=path.stat().st_mtime_ns;stopped=threading.Event();changed=threading.Event();closed=threading.Event()
+    thread=threading.Thread(target=watch_configuration,args=(path,hashlib.sha256(b'old').digest(),SimpleNamespace(shutdown=closed.set),stopped,changed),kwargs={'interval':.01})
+    thread.start()
+    try:
+        path.write_bytes(b'old');assert not closed.wait(.05)
+        replacement=tmp_path/'next';replacement.write_bytes(b'new')
+        import os
+        os.utime(replacement,ns=(stamp,stamp));replacement.replace(path)
+        assert closed.wait(1) and changed.is_set()
+    finally:stopped.set();thread.join(timeout=2)
+
+
+def test_control_readiness_and_database_failure_are_safe_http_responses(tmp_path):
+    path=tmp_path/'registry.db';registry=Registry(path)
+    agent,key=registry.enroll(registry.invite(now=time.time()),'Lab',now=time.time())
+    certs=issue_pair(agent,('localhost',))
+    for name,value in certs.items():(tmp_path/name).write_bytes(value)
+    configuration=Configuration();configuration.publish(agent,1,[])
+    server=make_server(('127.0.0.1',0),registry,configuration,certificate=tmp_path/'server.pem',private_key=tmp_path/'server.key',agent_ca=tmp_path/'ca.pem')
+    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    context=ssl.create_default_context(cafile=str(tmp_path/'ca.pem'));context.load_cert_chain(tmp_path/'agent.pem',tmp_path/'agent.key')
+    def request(endpoint):
+        req=urllib.request.Request(f'https://localhost:{server.server_port}'+endpoint,headers={'Authorization':'Bearer '+key,'X-MD-Agent':agent,'X-MD-Version':'0.4.0'})
+        try:
+            with urllib.request.urlopen(req,context=context,timeout=4) as response:return response.status,json.load(response)
+        except urllib.error.HTTPError as error:return error.code,json.load(error)
+    try:
+        assert request('/health')==(200,{'status':'ready'})
+        with registry.connect() as db:assert db.execute('SELECT last_seen FROM agents').fetchone()[0] is None
+        preserved=tmp_path/'preserved.db';path.rename(preserved)
+        for endpoint in ('/health','/v1/config'):
+            status,body=request(endpoint)
+            assert status==503 and body=={'error':'PNA_CONTROL_REGISTRY'}
+            assert key not in json.dumps(body) and str(tmp_path) not in json.dumps(body)
+        assert not path.exists()
+        preserved.rename(path)
+        assert request('/v1/config')[0]==200
+    finally:server.shutdown();server.server_close();thread.join()
 
 
 def test_mtls_identity_credential_and_revocation(tmp_path):

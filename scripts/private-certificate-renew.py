@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import datetime,timedelta,timezone
 import hashlib
 import hmac
+import http.client
 import importlib.util
 import json
 import os
@@ -159,8 +160,12 @@ class Renewal:
         while time.monotonic()<end:
             try:
                 with socket.create_connection(('127.0.0.1',self.m.contract.CONTROL_PORT),timeout=2) as connection:
-                    with context.wrap_socket(connection,server_hostname=self.domain):return
-            except (OSError,ssl.SSLError):time.sleep(0.25)
+                    with context.wrap_socket(connection,server_hostname=self.domain) as secured:
+                        secured.sendall(b'GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+                        response=http.client.HTTPResponse(secured);response.begin()
+                        if response.status==200 and json.loads(response.read(1024)).get('status')=='ready':return
+            except (OSError,http.client.HTTPException,ValueError,AttributeError):pass
+            time.sleep(0.25)
         raise RenewalError('PNA_RENEW_SERVICES')
 
     def apply(self,key):
