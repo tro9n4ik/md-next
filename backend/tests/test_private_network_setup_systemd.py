@@ -261,6 +261,26 @@ def test_real_private_setup_retry_permissions_and_agent():
             connection.sendall(b'\x05\x01\x00\x01'+socket.inet_aton('198.18.255.1')+parameters['local_port'].to_bytes(2,'big'))
             assert exact(connection,10)[1]==0
             connection.sendall(b'after-renewal');assert exact(connection,13)==b'after-renewal'
+        # Exercise the owner's reset on an actual disposable systemd runtime,
+        # then provision again. Old registrations and keys must not be reused.
+        agent.terminate();agent.wait(timeout=15);agent=None
+        old_identity=config['agent_id']
+        assert worker.remove_agent()=={'ok':True}
+        assert worker.status()['phase']=='idle'
+        assert not access.exists() and not relay.exists()
+        assert worker.chain_rules(worker.OUTPUT_CHAIN) is None
+        assert worker.chain_rules(unrelated_chain)==[]
+        worker.start(parameters)
+        result=wait(lambda:(s if s['phase'] in ('ready','error') else None) if (s:=worker.status()) else None,seconds=180)
+        assert result['phase']=='ready',result
+        fresh=worker.read(state/'bundle/agent/agent.json')
+        assert fresh['agent_id']!=old_identity
+        assert (state/'bundle/agent/agent.key').read_bytes()!=pki.key_bytes(client_key)
+        with sqlite3.connect(worker.read(access/'access.json')['agent_registry']) as db:
+            assert db.execute('SELECT id FROM agents WHERE id=?',(old_identity,)).fetchone() is None
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT name FROM clients WHERE id=1').fetchone()==('lab',)
+
     finally:
         if agent:agent.terminate();agent.wait(timeout=15)
         if renew_server:renew_server.shutdown();renew_server.server_close()
