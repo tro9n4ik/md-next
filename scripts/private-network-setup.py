@@ -182,7 +182,11 @@ def feature_enabled():
 def available_ports():
     for port in (contract.CONTROL_PORT,contract.RELAY_PORT,contract.GATEWAY_PORT,*contract.RESOURCE_PORTS):
         try:
-            with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as candidate:candidate.bind(('0.0.0.0',port))
+            with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as candidate:
+                # Match the servers: closed connections in TIME_WAIT are not
+                # live listeners and must not block an immediate reinstall.
+                candidate.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+                candidate.bind(('0.0.0.0',port))
         except OSError:raise Error('PNA_PORTS') from None
 
 

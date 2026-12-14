@@ -274,3 +274,18 @@ def test_remove_only_owned_private_runtime_and_preserve_panel(tmp_path,monkeypat
         assert len(list(tmp_path.glob('private-removed-*')))==1
         assert any(call[:2]==('systemctl','disable') for call in calls)
     assert sentinel.read_text()=='keep'
+
+
+@pytest.mark.skipif(os.name!='posix',reason='Linux TCP listener and TIME_WAIT semantics')
+def test_reinstall_ports_ignore_time_wait_but_reject_active_listener(monkeypatch):
+    import socket
+    module=helper()
+    listener=socket.socket();listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+    listener.bind(('127.0.0.1',0));listener.listen()
+    port=listener.getsockname()[1]
+    monkeypatch.setattr(module,'contract',SimpleNamespace(CONTROL_PORT=port,RELAY_PORT=port,GATEWAY_PORT=port,RESOURCE_PORTS=()))
+    with pytest.raises(module.Error) as error:module.available_ports()
+    assert error.value.code=='PNA_PORTS'
+    peer=socket.create_connection(('127.0.0.1',port));accepted,_=listener.accept()
+    accepted.close();peer.recv(1);peer.close();listener.close()
+    module.available_ports()
