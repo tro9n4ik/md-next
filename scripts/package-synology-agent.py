@@ -17,7 +17,7 @@ IMAGE_SHA256=None
 VERSION='0.4.0'
 PUBLIC=(IMAGE,'IMAGE-PROVENANCE.json','TEST-RESULTS.json','LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go','LICENSE-certifi')
 TEMPLATES={'docker-compose.yml':'docker-compose.yml','prepare-folders.sh':'prepare-folders.sh',
-    '.env.example':'.env.example','README.ru.md':'SYNOLOGY-QUICKSTART.ru.md',
+    'compose.bind.yaml':'compose.bind.yaml','.env.example':'.env.example','README.ru.md':'SYNOLOGY-QUICKSTART.ru.md',
     'image/Dockerfile':'Dockerfile.synology','image/.dockerignore':'.dockerignore.synology'}
 RUNTIME={'private-agent':('private-agent','agent_sha256'),
     'usr/local/lib/md-next-private/frpc':('frpc','frpc_sha256'),
@@ -32,8 +32,13 @@ def runtime_tar(files):
     buffer=io.BytesIO()
     with tarfile.open(fileobj=buffer,mode='w',format=tarfile.USTAR_FORMAT) as archive:
         folders={str(parent) for name in files for parent in PurePosixPath(name).parents if str(parent)!='.'}
+        storage={'etc/md-next-private','var/lib/md-next-agent'}
+        folders.update(storage)
+        folders.update(str(parent) for name in storage for parent in PurePosixPath(name).parents if str(parent)!='.')
         for name in sorted(folders):
-            item=tarfile.TarInfo(name);item.type=tarfile.DIRTYPE;item.mode=0o755;archive.addfile(item)
+            item=tarfile.TarInfo(name);item.type=tarfile.DIRTYPE;item.mode=0o700 if name in storage else 0o755
+            if name in storage:item.uid=item.gid=65532
+            archive.addfile(item)
         for name,data in sorted(files.items()):
             item=tarfile.TarInfo(name);item.mode=0o644 if name.endswith('.crt') else 0o755;item.size=len(data)
             archive.addfile(item,io.BytesIO(data))
@@ -97,7 +102,7 @@ def build(source,output,*,expected_image_sha256=None):
         'version':VERSION,'image_sha256':expected,'directories':['config/','management/'],
         'installation':'offline Compose build from verified bundled runtime','build_context':'image/',
         'compose':'docker-compose.yml','bind_default':'0.0.0.0','bind_override':'AGENT_BIND_IP',
-        'port_override':'AGENT_UI_PORT','permissions':'One-shot network-isolated prepare-storage service; only directory ownership/mode'},indent=2)+'\n').encode()
+        'port_override':'AGENT_UI_PORT','permissions':'Single unprivileged container; named volumes initialized from image-owned directories'},indent=2)+'\n').encode()
     manifest=''.join(sha(data)+'  '+name+'\n' for name,data in sorted(payload.items()))
     payload['SHA256SUMS']=manifest.encode('ascii')
     output.mkdir(mode=0o700,parents=False,exist_ok=False)

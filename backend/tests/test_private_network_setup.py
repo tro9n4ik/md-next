@@ -289,3 +289,25 @@ def test_reinstall_ports_ignore_time_wait_but_reject_active_listener(monkeypatch
     peer=socket.create_connection(('127.0.0.1',port));accepted,_=listener.accept()
     accepted.close();peer.recv(1);peer.close();listener.close()
     module.available_ports()
+
+
+def test_official_frp_download_retries_transient_error_without_weakening_tls(monkeypatch):
+    import io,urllib.error
+    module=helper();calls=[]
+    def open_url(request,timeout):
+        calls.append((request.full_url,timeout))
+        if len(calls)<3:raise urllib.error.HTTPError(request.full_url,503,'unavailable',{},None)
+        return io.BytesIO(b'verified later')
+    monkeypatch.setattr(module.urllib.request,'urlopen',open_url)
+    monkeypatch.setattr(module.time,'sleep',lambda delay:None)
+    url='https://github.com/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_amd64.tar.gz'
+    assert module.get(url)==b'verified later' and len(calls)==3
+    with pytest.raises(module.Error):module.get(url,limit=1)
+
+
+def test_frp_download_pins_match_offline_builder():
+    import ast
+    source=(Path(__file__).resolve().parents[2]/'scripts/build-private-agent.py').read_text('utf-8')
+    tree=ast.parse(source)
+    expected=next(ast.literal_eval(node.value) for node in tree.body if isinstance(node,ast.Assign) and any(isinstance(target,ast.Name) and target.id=='FRP_SHA256' for target in node.targets))
+    assert helper().FRP_SHA256==expected

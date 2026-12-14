@@ -26,6 +26,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+import urllib.error
 import uuid
 
 ROOT=Path('/opt/md-next')
@@ -41,6 +42,12 @@ USERS=('md-private-control','md-private-frp','md-private-relay')
 GROUPS=('md-private-data','md-private-server')
 INPUT_CHAIN='MDNEXT_PNET_IN'
 OUTPUT_CHAIN='MDNEXT_PNET_OUT'
+# Official release digests, pinned with version as in build-private-agent.py.
+# Installing a node must not depend on anonymous GitHub API quotas.
+FRP_SHA256={
+    'amd64':'daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804',
+    'arm64':'02180b857480302fd934e9ddbd50fe2f73229f99062f88756abc6de9df5e95cf',
+}
 
 
 def schema():
@@ -192,8 +199,15 @@ def available_ports():
 
 def get(url,limit=128*1024*1024):
     request=urllib.request.Request(url,headers={'User-Agent':'MDNext-private-setup'})
-    with urllib.request.urlopen(request,timeout=60) as response:
-        data=response.read(limit+1)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request,timeout=30) as response:
+                data=response.read(limit+1)
+            break
+        except (urllib.error.URLError,TimeoutError,OSError) as error:
+            if isinstance(error,urllib.error.HTTPError) and error.code not in (429,500,502,503,504):raise
+            if attempt==2:raise
+            time.sleep(1+attempt)
     if len(data)>limit:raise Error('PNA_DOWNLOAD')
     return data
 
@@ -205,15 +219,10 @@ def install_frp(manifest):
         return
     try:
         arch={'x86_64':'amd64','aarch64':'arm64','arm64':'arm64'}[platform.machine().lower()]
-        release=json.loads(get('https://api.github.com/repos/fatedier/frp/releases/tags/v0.72.0',2*1024*1024))
         name='frp_0.72.0_linux_'+arch+'.tar.gz'
-        asset=next(item for item in release['assets'] if item['name']==name)
         url='https://github.com/fatedier/frp/releases/download/v0.72.0/'+name
-        if asset['browser_download_url']!=url:raise ValueError()
-        digest=asset.get('digest','')
-        if not re.fullmatch('sha256:[a-f0-9]{64}',digest):raise ValueError()
         blob=get(url)
-        if 'sha256:'+hashlib.sha256(blob).hexdigest()!=digest:raise ValueError()
+        if hashlib.sha256(blob).hexdigest()!=FRP_SHA256[arch]:raise ValueError()
         with tarfile.open(fileobj=io.BytesIO(blob),mode='r:gz') as archive:
             member=archive.getmember('frp_0.72.0_linux_'+arch+'/frps')
             if not member.isfile() or member.size>128*1024*1024:raise ValueError()
