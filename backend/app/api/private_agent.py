@@ -40,7 +40,8 @@ def fail(code):
 def credential_allowed(agent_id,credential):
     try:
         policy=json.loads((STATE/'access.json').read_text('utf-8'))
-        if policy.get('agent_id')!=agent_id or policy.get('managed_setup')!=1:return False
+        if policy.get('agent_id')!=agent_id:return False
+        # Root signer independently requires managed or explicitly enrolled legacy trust.
         with closing(sqlite3.connect('file:'+policy['agent_registry']+'?mode=ro',uri=True,timeout=1)) as registry:
             row=registry.execute('SELECT credential_hash,revoked FROM agents WHERE id=?',(agent_id,)).fetchone()
         return bool(row and not row[1] and hmac.compare_digest(row[0],hashlib.sha256(credential.encode()).hexdigest()))

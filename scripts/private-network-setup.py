@@ -526,6 +526,90 @@ def worker():
     return 0
 
 
+
+def remove_agent():
+    """Owner-requested reset; fixed private-network paths only, no NAS commands."""
+    import pwd,grp
+    parent=STATE.parent
+    if parent.is_symlink() or parent.stat().st_uid!=0 or parent.stat().st_mode&0o022:raise Error('PNA_OCCUPIED')
+    private_state()
+    with locked(STATE/'control.lock'),locked(parent/'maintenance.lock'):
+        legacy=STATE.with_name('private-legacy')
+        if (STATE/'manifest.json').exists():
+            private_state();manifest=read(STATE/'manifest.json');identity=manifest['id']
+            if run('systemctl','is-active','--quiet',unit_name(manifest),check=False).returncode==0:raise Error('PNA_BUSY')
+            for path in (ACCESS,RELAY,BINARY.parent):
+                if path.exists() and not owns(path,identity):raise Error('PNA_OCCUPIED')
+        elif (legacy/'manifest.json').exists():
+            if legacy.is_symlink() or legacy.stat().st_uid!=0 or legacy.stat().st_mode&0o077:raise Error('PNA_OCCUPIED')
+            manifest=read(legacy/'manifest.json')
+            if manifest.get('legacy_version')!=1:raise Error('PNA_OCCUPIED')
+        elif not ACCESS.exists():return {'ok':True}
+        else:raise Error('PNA_OCCUPIED')
+        # Refuse unknown replacements before stopping anything.
+        units={}
+        for name in NAMES:
+            path=UNITS/(name+'.service')
+            if not path.exists():continue
+            if path.is_symlink() or path.stat().st_uid!=0 or path.stat().st_mode&0o022:raise Error('PNA_OCCUPIED')
+            value=path.read_bytes();digest=hashlib.sha256(value).hexdigest()
+            expected=manifest.get('units',{}).get(name)
+            if digest!=expected:
+                # The preview gateway predated root enrollment. Only its fixed
+                # module invocation may be retired alongside an enrolled relay.
+                if not (manifest.get('legacy_version')==1 and name=='md-next-private-gateway' and b'private_access.gateway' in value):raise Error('PNA_OCCUPIED')
+            units[name]=path
+        for name in USERS:
+            try:account=pwd.getpwnam(name)
+            except KeyError:continue
+            if account.pw_uid==0 or account.pw_uid>=1000 or account.pw_shell not in ('/usr/sbin/nologin','/sbin/nologin'):raise Error('PNA_OCCUPIED')
+        for name in (*GROUPS,*USERS):
+            try:group=grp.getgrnam(name)
+            except KeyError:continue
+            if group.gr_gid==0 or any(member not in (*USERS,'md-next') for member in group.gr_mem):raise Error('PNA_OCCUPIED')
+        paths=[ACCESS,RELAY,STATE,legacy,BINARY.parent]
+        if manifest.get('legacy_version')==1:paths.append(Path('/opt/md-next-private-relay'))
+        for path in paths:
+            if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):raise Error('PNA_OCCUPIED')
+        legacy_rules=None
+        if manifest.get('legacy_version')==1:
+            legacy_rules=chain_rules('MDNEXT_PRIV_ACCESS')
+            if legacy_rules:
+                try:uid=legacy_rules[0][10];assert uid.isdigit() and int(uid)>0
+                except (IndexError,AssertionError):raise Error('PNA_FIREWALL') from None
+                expected=[['-d','127.0.0.1/32','-p','tcp','--dport',str(port),'-m','owner','!','--uid-owner',uid,'-j','REJECT','--reject-with','icmp-port-unreachable'] for port in range(18000,18064)]
+                if legacy_rules!=expected:raise Error('PNA_FIREWALL')
+        if units:run('systemctl','disable','--now',*units)
+        if (STATE/'firewall-owned.json').exists():firewall(remove=True)
+        if legacy_rules is not None:
+            for _ in range(64):
+                if run('/usr/sbin/iptables','-w','5','-C','OUTPUT','-j','MDNEXT_PRIV_ACCESS',check=False).returncode:break
+                run('/usr/sbin/iptables','-w','5','-D','OUTPUT','-j','MDNEXT_PRIV_ACCESS')
+            run('/usr/sbin/iptables','-w','5','-F','MDNEXT_PRIV_ACCESS')
+            run('/usr/sbin/iptables','-w','5','-X','MDNEXT_PRIV_ACCESS')
+        for name in USERS:
+            try:account=pwd.getpwnam(name)
+            except KeyError:continue
+            if run('pgrep','-u',str(account.pw_uid),check=False).returncode==0:raise Error('PNA_BUSY')
+        # Retired credentials remain under a root-only directory for recovery;
+        # they are unreachable by services and never reused by a new setup.
+        retired=parent/('private-removed-'+uuid.uuid4().hex)
+        retired.mkdir(mode=0o700);retired.chmod(0o700)
+        for name,path in units.items():shutil.move(str(path),str(retired/(name+'.service')))
+        for index,path in enumerate(paths):
+            if path.exists():shutil.move(str(path),str(retired/(str(index)+'-'+path.name)))
+        for name in USERS:
+            try:pwd.getpwnam(name)
+            except KeyError:continue
+            run('userdel',name)
+        for name in (*GROUPS,*USERS):
+            try:grp.getgrnam(name)
+            except KeyError:continue
+            run('groupdel',name)
+        run('systemctl','daemon-reload')
+        return {'ok':True}
+
+
 def uninstall():
     if not STATE.exists() or not (STATE/'manifest.json').exists():return
     private_state();manifest=read(STATE/'manifest.json')

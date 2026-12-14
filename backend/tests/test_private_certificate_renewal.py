@@ -123,3 +123,59 @@ def test_nonce_replay_is_rejected_and_old_nonces_are_pruned(signer):
     with pytest.raises(RenewalError,match='PNA_RENEW_REPLAY'):instance.consume_nonce(request)
     instance.now+=timedelta(seconds=601)
     instance.consume_nonce(request)
+
+
+def test_root_enrolled_legacy_requires_original_key_registry_and_enabled_feature(tmp_path,monkeypatch):
+    import hashlib,sqlite3
+    spec=importlib.util.spec_from_file_location('legacy_signer_test',Path(__file__).resolve().parents[2]/'scripts/private-certificate-renew.py')
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    root=tmp_path/'panel';(root/'backend').mkdir(parents=True)
+    (root/'backend/.env').write_text('PANEL_PUBLIC_URL=https://panel.example.com\nJWT_SECRET_KEY=test-secret\n')
+    state=tmp_path/'private-legacy';(state/'bundle/agent').mkdir(parents=True)
+    registry=tmp_path/'md-next-private-relay/registry.db';registry.parent.mkdir()
+    with sqlite3.connect(registry) as db:
+        db.execute('CREATE TABLE agents(id TEXT,credential_hash TEXT,revoked INTEGER)')
+        db.execute('INSERT INTO agents VALUES(?,?,0)',(AGENT,hashlib.sha256(('c'*43).encode()).hexdigest()))
+    material=pki.issue_pair(AGENT,('panel.example.com',),now=NOW-timedelta(days=3700))
+    (state/'bundle/agent/agent.json').write_text(json.dumps({'agent_id':AGENT}))
+    (state/'bundle/agent/agent.pem').write_bytes(material['agent.pem'])
+    (state/'manifest.json').write_text(json.dumps({'legacy_version':1,'binding':hashlib.sha256(b'https://panel.example.com\0test-secret').hexdigest()}))
+    enabled=[True]
+    runtime=SimpleNamespace(STATE=state,ROOT=root,ACCESS=tmp_path/'access',contract=SimpleNamespace(primary_url=lambda x:x),feature_enabled=lambda:enabled[0],private_state=lambda:None)
+    signer=module.LegacyRenewal(runtime,now=NOW)
+    monkeypatch.setattr(signer,'read_file',lambda path,**kw:Path(path).read_bytes())
+    request=proof(material)
+    assert signer.authorize(request)
+    with pytest.raises(RenewalError):signer.authorize(proof(pki.issue_pair(AGENT,('panel.example.com',))))
+    with sqlite3.connect(registry) as db:db.execute('UPDATE agents SET revoked=1')
+    with pytest.raises(RenewalError):signer.authorize(request)
+    with sqlite3.connect(registry) as db:db.execute('UPDATE agents SET revoked=0')
+    enabled[0]=False
+    with pytest.raises(RenewalError):signer.authorize(request)
+    enabled[0]=True
+    (state/'manifest.json').write_text('{}')
+    with pytest.raises(RenewalError,match='PNA_RENEW_STATE'):signer.authorize(request)
+
+
+@pytest.mark.skipif(__import__('os').name!='posix',reason='POSIX permission modes')
+def test_certificate_directories_are_service_readable_under_strict_umask(tmp_path,monkeypatch):
+    import os,stat
+    spec=importlib.util.spec_from_file_location('directory_modes_test',Path(__file__).resolve().parents[2]/'scripts/private-certificate-renew.py')
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    # CI runs unprivileged; root ownership checks have their own integration runner.
+    original=Path.stat
+    def root_stat(path,*args,**kw):
+        value=original(path,*args,**kw)
+        from types import SimpleNamespace
+        return os.stat_result((value.st_mode,value.st_ino,value.st_dev,value.st_nlink,0,value.st_gid,value.st_size,value.st_atime,value.st_mtime,value.st_ctime))
+    monkeypatch.setattr(Path,'stat',root_stat)
+    signer=module.Renewal(SimpleNamespace(STATE=tmp_path))
+    previous=os.umask(0o077)
+    try:
+        directory=tmp_path/'certificates'
+        signer.owned_directory(directory,0o750)
+        assert stat.S_IMODE(original(directory).st_mode)==0o750
+        directory.chmod(0o700)
+        signer.owned_directory(directory,0o750)
+        assert stat.S_IMODE(original(directory).st_mode)==0o750
+    finally:os.umask(previous)

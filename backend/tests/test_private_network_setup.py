@@ -213,3 +213,64 @@ async def test_partial_setup_does_not_expose_unready_policy(tmp_path,auth_header
         monkeypatch.setattr(api,'setup_call',probe)
         assert (await client.get('/api/v1/private-networks',headers=auth_headers)).json()['available'] is False
         probe.assert_awaited_once_with('private-setup-status')
+
+
+@pytest.mark.asyncio
+async def test_remove_agent_owner_confirmation_and_finite_helper(auth_headers,monkeypatch):
+    call=AsyncMock(return_value=(0,json.dumps({'ok':True}),''))
+    sync=AsyncMock(return_value=(True,''))
+    monkeypatch.setattr(api.privileges,'call',call)
+    monkeypatch.setattr(api.privileges,'enabled',lambda:True)
+    monkeypatch.setattr(api.ClientService,'sync_xray_clients',sync)
+    async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
+        path='/api/v1/private-networks/agent'
+        assert (await client.request('DELETE',path,json={'confirm':'delete-agent'})).status_code in (401,403)
+        assert (await client.request('DELETE',path,headers=auth_headers,json={})).status_code==422
+        assert (await client.request('DELETE',path,headers=auth_headers,json={'confirm':'delete-agent','path':'/'})).status_code==422
+        assert not call.called
+        result=await client.request('DELETE',path,headers=auth_headers,json={'confirm':'delete-agent'})
+        assert result.status_code==200
+        assert result.headers['cache-control']=='no-store'
+        call.assert_awaited_once_with('private-setup-remove',timeout=90)
+        assert sync.called
+
+
+@pytest.mark.skipif(os.name!='posix',reason='POSIX account and service reset')
+@pytest.mark.parametrize('modified',[False,True])
+def test_remove_only_owned_private_runtime_and_preserve_panel(tmp_path,monkeypatch,modified):
+    import pwd,grp,hashlib
+    from contextlib import contextmanager
+    module=helper()
+    state=tmp_path/'private-setup';access=tmp_path/'access';relay=tmp_path/'relay';binary=tmp_path/'binary';units=tmp_path/'units'
+    for path in (state,access,relay,binary,units):path.mkdir()
+    name='md-next-private-control';unit=units/(name+'.service');unit.write_text('owned service')
+    digest=hashlib.sha256(unit.read_bytes()).hexdigest()
+    (state/'manifest.json').write_text(json.dumps({'id':'a'*32,'units':{name:digest}}))
+    (access/'access.json').write_text('private access')
+    sentinel=tmp_path/'panel-database';sentinel.write_text('keep')
+    for key,value in {'STATE':state,'ACCESS':access,'RELAY':relay,'BINARY':binary/'frps','UNITS':units}.items():monkeypatch.setattr(module,key,value)
+    monkeypatch.setattr(module,'owns',lambda *args:True)
+    monkeypatch.setattr(module,'private_state',lambda:None)
+    @contextmanager
+    def unlocked(*args):yield
+    monkeypatch.setattr(module,'locked',unlocked)
+    original=Path.stat
+    def root_stat(path,*args,**kw):
+        value=original(path,*args,**kw)
+        return os.stat_result((value.st_mode,value.st_ino,value.st_dev,value.st_nlink,0,value.st_gid,value.st_size,value.st_atime,value.st_mtime,value.st_ctime))
+    monkeypatch.setattr(Path,'stat',root_stat)
+    def missing(name):raise KeyError(name)
+    monkeypatch.setattr(pwd,'getpwnam',missing);monkeypatch.setattr(grp,'getgrnam',missing)
+    calls=[]
+    def run(*args,**kw):calls.append(args);return SimpleNamespace(returncode=1 if args[:2]==('systemctl','is-active') else 0)
+    monkeypatch.setattr(module,'run',run)
+    if modified:
+        unit.write_text('foreign replacement')
+        with pytest.raises(module.Error):module.remove_agent()
+        assert access.exists() and unit.exists() and not any('disable' in call for call in calls)
+    else:
+        assert module.remove_agent()=={'ok':True}
+        assert not access.exists() and not relay.exists() and not unit.exists()
+        assert len(list(tmp_path.glob('private-removed-*')))==1
+        assert any(call[:2]==('systemctl','disable') for call in calls)
+    assert sentinel.read_text()=='keep'
