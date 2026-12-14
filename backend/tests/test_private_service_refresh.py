@@ -50,7 +50,8 @@ def test_refresh_active_owned_consumers_only(runtime):
 def test_refresh_refuses_changed_unit_before_any_restart(runtime):
     module,calls=runtime
     (module.UNITS/'md-next-private-gateway.service').write_text('foreign service')
-    with pytest.raises(module.Error,match='PNA_OCCUPIED'):module.refresh_services()
+    with pytest.raises(module.Error) as error:module.refresh_services()
+    assert error.value.code=='PNA_OCCUPIED'
     assert not any('try-restart' in call for call in calls)
 
 
