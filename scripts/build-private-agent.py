@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import io
 import importlib.metadata
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -59,15 +60,22 @@ def build(output,go):
         # FRP's upstream Apache license is shipped in its source repository.
         (package/'LICENSE-FRP').write_bytes(download(f'https://raw.githubusercontent.com/fatedier/frp/v{VERSION}/LICENSE'))
         (package/'frpc').chmod(0o755);(package/'private-agent').chmod(0o755);(package/'install.sh').chmod(0o755)
+        spec=importlib.util.spec_from_file_location('synology_context',ROOT/'scripts/package-synology-agent.py')
+        context=importlib.util.module_from_spec(spec);spec.loader.exec_module(context)
+        image=package/'image';image.mkdir()
+        runtime={name:(package/filename).read_bytes() for name,(filename,_) in context.RUNTIME.items()}
+        (image/'runtime.tar').write_bytes(context.runtime_tar(runtime))
+        shutil.copyfile(source/'Dockerfile.synology',image/'Dockerfile')
+        shutil.copyfile(source/'.dockerignore.synology',image/'.dockerignore')
         provenance={'frp_version':VERSION,'frp_archive_sha256':expected,
             'frp_source':url,'architecture':arch}
         (package/'BUILD.json').write_text(json.dumps(provenance,indent=2),encoding='utf-8')
-        manifest={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(package.iterdir())}
+        manifest={p.relative_to(package).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(package.rglob('*')) if p.is_file()}
         (package/'SHA256SUMS').write_text(''.join(f'{h}  {n}\n' for n,h in manifest.items()),encoding='ascii')
         target=output/(package.name+'.tar.gz')
         with tarfile.open(target,'w:gz') as archive:
             def permissions(info):
-                info.mode=0o755 if Path(info.name).name in {'private-agent','frpc','install.sh'} else 0o644
+                info.mode=0o755 if info.isdir() or Path(info.name).name in {'private-agent','frpc','install.sh'} else 0o644
                 info.uid=info.gid=0;info.uname=info.gname=''
                 return info
             for file in sorted(package.iterdir()):archive.add(file,arcname=package.name+'/'+file.name,filter=permissions)

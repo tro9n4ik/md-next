@@ -2,6 +2,10 @@ version: '3.8'
 services:
   prepare-storage:
     image: md-next-private-agent:synology-0.4.0
+    pull_policy: build
+    build:
+      context: ./image
+      network: none
     entrypoint: ['/private-agent', '-prepare-storage']
     user: '0:0'
     network_mode: none
@@ -16,6 +20,10 @@ services:
       - ./management:/var/lib/md-next-agent:rw
   private-agent:
     image: md-next-private-agent:synology-0.4.0
+    pull_policy: build
+    build:
+      context: ./image
+      network: none
     depends_on:
       prepare-storage:
         condition: service_completed_successfully
@@ -41,4 +49,4 @@ services:
         max-size: '5m'
         max-file: '2'
     # Optional AGENT_BIND_IP restricts the UI to one NAS interface.
-    # Keep port 18080 private; import the image before creating the project.
+    # Keep the UI private. The image is assembled from bundled files offline.

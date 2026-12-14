@@ -1,4 +1,5 @@
 """Disposable Compose smoke test. Never discover or operate existing projects."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'backend'))
@@ -18,12 +20,25 @@ from app.services.private_access.bootstrap import prepare
 from app.services.private_access.setup import agent_bundle
 
 
-def main():
+def main(package):
     assert os.geteuid()==0 and os.getenv('GITHUB_ACTIONS')=='true'
     with tempfile.TemporaryDirectory(prefix='mdnext-compose-test-') as name:
         lab=Path(name);project='mdnext-test-'+uuid.uuid4().hex
-        shutil.copyfile(ROOT/'experimental/private-network-agent/docker-compose.yml',lab/'docker-compose.yml')
-        for folder in ('config','management'):(lab/folder).mkdir()
+        with zipfile.ZipFile(package) as archive:
+            for entry in archive.infolist():
+                path=Path(entry.filename)
+                assert not path.is_absolute() and '..' not in path.parts
+                target=lab/path
+                if entry.is_dir():target.mkdir(exist_ok=True,parents=True)
+                else:
+                    target.parent.mkdir(exist_ok=True,parents=True);target.write_bytes(archive.read(entry))
+                    # File Station may drop executable bits while unpacking.
+                    target.chmod(0o644)
+        compose_file=lab/'docker-compose.yml';definition=compose_file.read_text()
+        tag='md-next-private-agent:folder-test-'+uuid.uuid4().hex
+        image='image: md-next-private-agent:synology-0.4.0'
+        assert definition.count(image)==2
+        compose_file.write_text(definition.replace(image,'image: '+tag))
         with socket.socket() as reserve:reserve.bind(('127.0.0.1',0));port=reserve.getsockname()[1]
         env=dict(os.environ,AGENT_BIND_IP='127.0.0.1',AGENT_UI_PORT=str(port))
         compose=['docker','compose','-p',project,'--project-directory',str(lab)]
@@ -45,7 +60,12 @@ def main():
                 time.sleep(.25)
             raise AssertionError('Docker agent did not become ready')
         try:
-            command('up','-d','--pull','never')
+            assert subprocess.run(['docker','image','inspect',tag],capture_output=True).returncode!=0
+            command('pull')
+            assert subprocess.run(['docker','image','inspect',tag],capture_output=True).returncode!=0
+            # Exactly the ordinary project launch: no docker load, --build or
+            # preloaded image, including a separate GUI-style pull phase.
+            command('up','-d')
             status=wait(lambda:request('/api/status'))
             assert status['setup_required'] is True and not (lab/'management/ui-password').exists()
             for folder in ('config','management'):
@@ -69,6 +89,9 @@ def main():
             assert request('/api/status')['agent_id']
         finally:
             command('down','--volumes','--remove-orphans')
+            subprocess.run(['docker','image','rm',tag],check=True,capture_output=True)
 
 
-if __name__=='__main__':main()
+if __name__=='__main__':
+    parser=argparse.ArgumentParser();parser.add_argument('--package',type=Path,required=True)
+    main(parser.parse_args().package)

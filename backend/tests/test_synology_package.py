@@ -23,14 +23,32 @@ def packager():
     return module
 
 
+def docker_image(files):
+    buffer=io.BytesIO()
+    with tarfile.open(fileobj=buffer,mode='w') as archive:
+        for name,value in files.items():
+            item=tarfile.TarInfo(name);item.size=len(value);archive.addfile(item,io.BytesIO(value))
+    layer=buffer.getvalue();digest=hashlib.sha256(layer).hexdigest()
+    config=json.dumps({'architecture':'amd64','os':'linux','rootfs':{'diff_ids':['sha256:'+digest]}}).encode()
+    buffer=io.BytesIO()
+    with tarfile.open(fileobj=buffer,mode='w') as archive:
+        entries={'config.json':config,'layer.tar':layer,'manifest.json':json.dumps([
+            {'Config':'config.json','RepoTags':['md-next-private-agent:synology-0.4.0'],'Layers':['layer.tar']}]).encode()}
+        for name,value in entries.items():
+            item=tarfile.TarInfo(name);item.size=len(value);archive.addfile(item,io.BytesIO(value))
+    return buffer.getvalue()
+
+
 @pytest.fixture
 def public_input(tmp_path,monkeypatch):
     module=packager();source=tmp_path/'public';source.mkdir()
-    image=b'public test image';digest=hashlib.sha256(image).hexdigest()
+    runtime={name:('public '+filename).encode() for name,(filename,_) in module.RUNTIME.items()}
+    image=docker_image(runtime);digest=hashlib.sha256(image).hexdigest()
     monkeypatch.setattr(module,'IMAGE_SHA256',digest)
     for name in module.PUBLIC:(source/name).write_bytes(b'public fixture')
     (source/module.IMAGE).write_bytes(image)
-    (source/'IMAGE-PROVENANCE.json').write_text(json.dumps({'agent_version':'0.4.0','image_archive_sha256':digest,
+    hashes={field:hashlib.sha256(runtime[name]).hexdigest() for name,(_,field) in module.RUNTIME.items()}
+    (source/'IMAGE-PROVENANCE.json').write_text(json.dumps(hashes|{'agent_version':'0.4.0','image_archive_sha256':digest,
         'includes_personal_configuration':False,'includes_runtime_management_state':False}))
     return module,source
 
@@ -55,6 +73,12 @@ def test_zip_has_standard_compose_empty_folders_and_unchanged_image(public_input
         compose=yaml.safe_load(archive.read('docker-compose.yml'))['services']['private-agent']
         assert compose['ports']==['${AGENT_BIND_IP:-0.0.0.0}:${AGENT_UI_PORT:-18080}:8080']
         assert compose['user']=='65532:65532' and compose['read_only'] and compose['cap_drop']==['ALL']
+        assert compose['pull_policy']=='build' and compose['build']=={'context':'./image','network':'none'}
+        assert 'FROM scratch' in archive.read('image/Dockerfile').decode()
+        with tarfile.open(fileobj=io.BytesIO(archive.read('image/runtime.tar'))) as runtime:
+            for name,(_,field) in module.RUNTIME.items():
+                assert hashlib.sha256(runtime.extractfile(name).read()).hexdigest()==json.loads(archive.read('IMAGE-PROVENANCE.json'))[field]
+                assert runtime.getmember(name).mode==(0o644 if name.endswith('.crt') else 0o755)
     assert result['zip_sha256'] in (output/'SHA256SUMS').read_text()
     assert b'\r' not in (output/'SHA256SUMS').read_bytes()
     other=tmp_path/'again';module.build(source,other)
@@ -68,6 +92,23 @@ def test_repackaging_refuses_changed_image_and_existing_output(public_input,tmp_
     (source/module.IMAGE).write_bytes(b'changed')
     with pytest.raises(ValueError):module.build(source,tmp_path/'new')
     assert not (tmp_path/'new').exists()
+
+
+def test_offline_context_rejects_unexpected_files_and_bad_runtime_hash(public_input,tmp_path,monkeypatch):
+    module,source=public_input
+    files={name:('public '+filename).encode() for name,(filename,_) in module.RUNTIME.items()}
+    files['personal.key']=b'must never ship'
+    image=docker_image(files);digest=hashlib.sha256(image).hexdigest();monkeypatch.setattr(module,'IMAGE_SHA256',digest)
+    (source/module.IMAGE).write_bytes(image)
+    provenance=json.loads((source/'IMAGE-PROVENANCE.json').read_text());provenance['image_archive_sha256']=digest
+    (source/'IMAGE-PROVENANCE.json').write_text(json.dumps(provenance))
+    with pytest.raises(ValueError):module.build(source,tmp_path/'out')
+    assert not (tmp_path/'out').exists()
+    files.pop('personal.key');image=docker_image(files);digest=hashlib.sha256(image).hexdigest()
+    monkeypatch.setattr(module,'IMAGE_SHA256',digest);(source/module.IMAGE).write_bytes(image)
+    provenance.update(image_archive_sha256=digest,agent_sha256='0'*64)
+    (source/'IMAGE-PROVENANCE.json').write_text(json.dumps(provenance))
+    with pytest.raises(ValueError):module.build(source,tmp_path/'bad')
 
 
 def test_legacy_compose_alias_matches_canonical_template():

@@ -1,0 +1,8 @@
+# Runtime is verified and packed before publishing. No downloads or compilation.
+# ADD preserves executable modes even when File Station strips ZIP permissions.
+FROM scratch
+ADD runtime.tar /
+USER 65532:65532
+VOLUME ["/etc/md-next-private", "/var/lib/md-next-agent", "/tmp"]
+EXPOSE 8080
+ENTRYPOINT ["/private-agent", "-config", "/etc/md-next-private/agent.json", "-web-listen", ":8080", "-state", "/var/lib/md-next-agent"]
