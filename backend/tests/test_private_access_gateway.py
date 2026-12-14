@@ -29,6 +29,10 @@ def test_database_policy_revocation_and_identity(tmp_path):
     def allowed(host='198.18.255.1',port=5000):return provider.resolve('c1p1','secret',host,port)
     try:
         assert allowed() and allowed('nas.private.example')
+        first=allowed()
+        policy['resources'][0]['local_address']='192.168.1.103'
+        path.write_text(json.dumps(policy))
+        assert allowed()!=first
         for host in ('127.0.0.1','192.168.1.102','::ffff:127.0.0.1','other.example'):
             assert allowed(host) is None
         assert allowed(port=5001) is None

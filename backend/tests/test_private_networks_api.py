@@ -133,3 +133,41 @@ async def test_access_supports_one_thousand_clients(private_state,auth_headers):
         assert response.status_code==200
     stored=json.loads((private_state/'access.json').read_text())
     assert stored['resources'][0]['client_ids']==ids and len(stored['principals'])==1000
+
+
+@pytest.mark.asyncio
+async def test_edit_device_multiple_ports_shared_grants_and_rollback(private_state,auth_headers):
+    metadata=json.loads((private_state/'management.json').read_text());metadata['device_management']=1
+    (private_state/'management.json').write_text(json.dumps(metadata))
+    body={'revision':1,'name':'DS-N208','local_address':'192.168.1.50','ports':[{'local_port':80,'scheme':'http'},{'local_port':554,'scheme':'rtsp'},{'local_port':8000}],'client_ids':[]}
+    path='/api/v1/private-networks/resources'
+    async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
+        with patch.object(api.ClientService,'sync_xray_clients',AsyncMock(return_value=(True,''))):
+            response=await client.post(path,headers=auth_headers,json=body)
+        assert response.status_code==200,response.text
+        gid=response.json()['id'];revision=response.json()['revision']
+        overview=(await client.get('/api/v1/private-networks',headers=auth_headers)).json()
+        recorder=next(r for r in overview['resources'] if r['id']==gid)
+        assert len(overview['resources'])==2 and len(recorder['ports'])==3
+        assert {p['port'] for p in recorder['ports']}=={80,554,8000}
+        bad=body|{'revision':revision,'ports':[{'local_port':80},{'local_port':80}]}
+        assert (await client.put(path+f'/{gid}',headers=auth_headers,json=bad)).status_code==422
+        edited=body|{'revision':revision,'name':'Регистратор','ports':[{'local_port':8080,'public_port':80,'scheme':'http'},{'local_port':8000}]}
+        with patch.object(api.ClientService,'sync_xray_clients',AsyncMock(return_value=(True,''))):
+            result=await client.put(path+f'/{gid}',headers=auth_headers,json=edited)
+        assert result.status_code==200,result.text
+        stored=json.loads((private_state/'access.json').read_text())
+        group=api.devices.members(stored,gid)
+        assert len(group)==2 and all(r['name']=='Регистратор' for r in group)
+        before=json.loads(json.dumps(stored))
+        with patch.object(api.ClientService,'sync_xray_clients',AsyncMock(return_value=(False,''))),patch.object(api.ClientService,'restore_committed_configs',AsyncMock()):
+            assert (await client.put(path+f'/{gid}',headers=auth_headers,json=edited|{'revision':stored['revision'],'name':'bad'})).status_code==503
+        stored=json.loads((private_state/'access.json').read_text())
+        assert stored['resources']==before['resources']
+        # A grant change applies to every port in the visible device.
+        for r in api.devices.members(stored,gid):r['client_ids']=[1]
+        (private_state/'access.json').write_text(json.dumps(stored))
+        result=await client.put(path+f'/{gid}/access',headers=auth_headers,json={'revision':stored['revision'],'enabled':False,'client_ids':[]})
+        assert result.status_code==200
+        stored=json.loads((private_state/'access.json').read_text())
+        assert all(not r['enabled'] and r['client_ids']==[] for r in api.devices.members(stored,gid))

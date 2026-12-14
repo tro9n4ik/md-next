@@ -82,8 +82,8 @@ def main(output):
         'go vet and race tests in CI','verified FRP archive SHA-256','source-built static Linux agent',
         'unpacked folder: fresh image, GUI-style pull and ordinary compose up without docker load',
         'offline build with File Station-style non-executable files',
-        'Docker Compose init ownership and configurable port','first setup without login, chosen password and restart',
-        'non-root readonly agent, bounded capabilities and isolated init']}
+        'single-container Docker named volume ownership and configurable port','first setup without login, chosen password and restart',
+        'non-root readonly agent, no capabilities, no initialization container']}
     (public/'TEST-RESULTS.json').write_text(json.dumps(report,indent=2)+'\n')
     packager=load('synology_packager',ROOT/'scripts/package-synology-agent.py')
     packager.build(public,output/'probe',expected_image_sha256=details['image_archive_sha256'])

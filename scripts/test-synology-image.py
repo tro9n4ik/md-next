@@ -37,7 +37,7 @@ def main(package):
         compose_file=lab/'docker-compose.yml';definition=compose_file.read_text()
         tag='md-next-private-agent:folder-test-'+uuid.uuid4().hex
         image='image: md-next-private-agent:synology-0.4.0'
-        assert definition.count(image)==2
+        assert definition.count(image)==1
         compose_file.write_text(definition.replace(image,'image: '+tag))
         with socket.socket() as reserve:reserve.bind(('127.0.0.1',0));port=reserve.getsockname()[1]
         env=dict(os.environ,AGENT_BIND_IP='127.0.0.1',AGENT_UI_PORT=str(port))
@@ -67,20 +67,24 @@ def main(package):
             # preloaded image, including a separate GUI-style pull phase.
             command('up','-d')
             status=wait(lambda:request('/api/status'))
-            assert status['setup_required'] is True and not (lab/'management/ui-password').exists()
-            for folder in ('config','management'):
-                info=(lab/folder).stat();assert info.st_uid==info.st_gid==65532 and info.st_mode&0o777==0o700
+            assert status['setup_required'] is True
             container=command('ps','-q','private-agent').strip()
             inspection=json.loads(subprocess.check_output(['docker','inspect',container],text=True))[0]
             assert inspection['Config']['User']=='65532:65532' and inspection['HostConfig']['ReadonlyRootfs']
             assert inspection['HostConfig']['CapDrop']==['ALL']
-            init=command('ps','-aq','prepare-storage').strip()
-            inspection=json.loads(subprocess.check_output(['docker','inspect',init],text=True))[0]
-            assert inspection['State']['ExitCode']==0 and inspection['HostConfig']['NetworkMode']=='none'
+            assert len(command('ps','-aq').splitlines())==1
+            mounts={mount['Destination']:mount for mount in inspection['Mounts']}
+            for destination in ('/etc/md-next-private','/var/lib/md-next-agent'):
+                mount=mounts[destination];assert mount['Type']=='volume'
+                info=Path(mount['Source']).stat()
+                assert info.st_uid==info.st_gid==65532 and info.st_mode&0o777==0o700
+            assert mounts['/etc/md-next-private']['RW'] is False
+            management=Path(mounts['/var/lib/md-next-agent']['Source'])
+            assert not (management/'ui-password').exists()
             bundle=prepare(lab/'personal-test-only',primary_url='https://panel.example.com',targets=[
                 {'domain':'nas.private.example','address':'192.168.10.2','port':5000,'protocol':'http'}])
             request('/api/setup',{'config':agent_bundle(bundle),'password':'test-only-agent-password','confirmation':'test-only-agent-password'},status['csrf'])
-            assert (lab/'management/ui-password').read_text().strip()=='test-only-agent-password'
+            assert (management/'ui-password').read_text().strip()=='test-only-agent-password'
             command('restart','private-agent')
             def login():
                 value=request('/api/login',{'password':'test-only-agent-password'})

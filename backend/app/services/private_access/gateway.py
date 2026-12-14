@@ -62,7 +62,7 @@ class DatabasePolicy:
             if host is not None and (host.rstrip('.').lower() not in allowed_host or port!=resource['public_port']):continue
             if ipaddress.ip_address(resource['virtual_ip']) not in ipaddress.ip_network('198.18.0.0/15'):return None
             if not 1024<=resource['relay_port']<=65535:return None
-            return Destination(resource['relay_port'],(0,entry['client_id'],entry['profile_id'],resource['id']))
+            return Destination(resource['relay_port'],(0,entry['client_id'],entry['profile_id'],resource.get('local_address'),resource.get('local_port'),resource['id']))
         return None
 
 

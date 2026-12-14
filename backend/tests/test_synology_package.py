@@ -70,12 +70,20 @@ def test_zip_has_standard_compose_empty_folders_and_unchanged_image(public_input
         for line in sums:
             digest,name=line.split('  ',1)
             assert hashlib.sha256(archive.read(name)).hexdigest()==digest
-        compose=yaml.safe_load(archive.read('docker-compose.yml'))['services']['private-agent']
+        document=yaml.safe_load(archive.read('docker-compose.yml'))
+        assert set(document['services'])=={'private-agent'}
+        assert set(document['volumes'])=={'agent-config','agent-management'}
+        compose=document['services']['private-agent']
+        assert compose['volumes']==['agent-config:/etc/md-next-private:ro','agent-management:/var/lib/md-next-agent:rw']
+        assert 'depends_on' not in compose
         assert compose['ports']==['${AGENT_BIND_IP:-0.0.0.0}:${AGENT_UI_PORT:-18080}:8080']
         assert compose['user']=='65532:65532' and compose['read_only'] and compose['cap_drop']==['ALL']
         assert compose['pull_policy']=='build' and compose['build']=={'context':'./image','network':'none'}
         assert 'FROM scratch' in archive.read('image/Dockerfile').decode()
         with tarfile.open(fileobj=io.BytesIO(archive.read('image/runtime.tar'))) as runtime:
+            for directory in ('etc/md-next-private','var/lib/md-next-agent'):
+                item=runtime.getmember(directory)
+                assert item.isdir() and item.uid==item.gid==65532 and item.mode==0o700
             for name,(_,field) in module.RUNTIME.items():
                 assert hashlib.sha256(runtime.extractfile(name).read()).hexdigest()==json.loads(archive.read('IMAGE-PROVENANCE.json'))[field]
                 assert runtime.getmember(name).mode==(0o644 if name.endswith('.crt') else 0o755)

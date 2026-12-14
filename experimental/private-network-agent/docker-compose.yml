@@ -1,32 +1,11 @@
 version: '3.8'
 services:
-  prepare-storage:
-    image: md-next-private-agent:synology-0.4.0
-    pull_policy: build
-    build:
-      context: ./image
-      network: none
-    entrypoint: ['/private-agent', '-prepare-storage']
-    user: '0:0'
-    network_mode: none
-    read_only: true
-    restart: 'no'
-    cap_drop: [ALL]
-    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
-    security_opt: ['no-new-privileges:true']
-    volumes:
-      - .:/bootstrap:ro
-      - ./config:/etc/md-next-private:rw
-      - ./management:/var/lib/md-next-agent:rw
   private-agent:
     image: md-next-private-agent:synology-0.4.0
     pull_policy: build
     build:
       context: ./image
       network: none
-    depends_on:
-      prepare-storage:
-        condition: service_completed_successfully
     restart: unless-stopped
     init: true
     user: '65532:65532'
@@ -37,8 +16,8 @@ services:
       - no-new-privileges:true
     stop_grace_period: 10s
     volumes:
-      - ./config:/etc/md-next-private:ro
-      - ./management:/var/lib/md-next-agent:rw
+      - agent-config:/etc/md-next-private:ro
+      - agent-management:/var/lib/md-next-agent:rw
     ports:
       - '${AGENT_BIND_IP:-0.0.0.0}:${AGENT_UI_PORT:-18080}:8080'
     tmpfs:
@@ -50,3 +29,7 @@ services:
         max-file: '2'
     # Optional AGENT_BIND_IP restricts the UI to one NAS interface.
     # Keep the UI private. The image is assembled from bundled files offline.
+
+volumes:
+  agent-config:
+  agent-management:

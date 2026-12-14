@@ -14,7 +14,7 @@ from typing import Literal
 
 from fastapi import APIRouter,Depends,HTTPException,Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel,ConfigDict,Field,field_validator
+from pydantic import BaseModel,ConfigDict,Field,field_validator,model_validator
 from sqlalchemy import select
 from app.api.auth import require_admin
 from app.db.database import get_db
@@ -28,6 +28,7 @@ from app.services.profiles import enabled_profile_kinds
 from app.services.subscription_routes import expand_profiles,profile_email
 from app.services import privileges
 from app.services.private_access import setup as setup_contract
+from app.services.private_access import devices
 
 STATE=Path('/var/lib/md-next-private-access')
 lock=asyncio.Lock()
@@ -183,10 +184,7 @@ async def overview(response:Response,db=Depends(get_db)):
                  'ui_url':metadata.get('ui_url'),'expires_at':metadata.get('expires_at'),'recovery_available':bool(metadata.get('bundle_encrypted')),
                  'renewal_enabled':bool(metadata.get('renewal_enabled') and status and local_password_agent(status.get('version'))),
                  'ui_password_available':bool(metadata.get('ui_password_encrypted') and not (status and local_password_agent(status.get('version'))))},
-        'resources':[{'id':r['id'],'name':r.get('name') or 'Локальный ресурс','domain':r['domain'],'address':r['virtual_ip'],
-                      'port':r['public_port'],'scheme':r.get('scheme','http'),'local_address':r.get('local_address'),
-                      'local_port':r.get('local_port'),'pending_approval':bool(r.get('local_address') and (r['local_address'],r['local_port']) not in approved),
-                      'enabled':bool(r['enabled']),'client_ids':r['client_ids']} for r in policy['resources']],
+        'resources':devices.summaries(policy,approved),
         'clients':[{'id':c.id,'name':c.name,'eligible':c.id in eligible and access_allowed(c)} for c in clients]}
 
 
@@ -197,14 +195,32 @@ class AccessUpdate(BaseModel):
     client_ids:list[int]=Field(max_length=10000)
 
 
+class DevicePort(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    local_port:int=Field(ge=1,le=65535)
+    public_port:int|None=Field(default=None,ge=1,le=65535)
+    scheme:Literal['http','https','rtsp','tcp']='tcp'
+
+    def binding(self):return {'local_port':self.local_port,'public_port':self.public_port or self.local_port,'scheme':self.scheme}
+
+
 class DeviceCreate(BaseModel):
     model_config=ConfigDict(extra='forbid')
     revision:int=Field(ge=1)
     name:str=Field(min_length=1,max_length=80)
     local_address:str=Field(max_length=45)
-    local_port:int=Field(ge=1,le=65535)
+    local_port:int|None=Field(default=None,ge=1,le=65535)
+    ports:list[DevicePort]|None=Field(default=None,min_length=1,max_length=16)
     scheme:Literal['http','https']='http'
     client_ids:list[int]=Field(max_length=10000)
+
+    @model_validator(mode='after')
+    def validate_ports(self):
+        if self.ports is None and self.local_port is None:raise ValueError('Добавьте хотя бы один TCP-порт')
+        if self.ports is not None and self.local_port is not None:raise ValueError('Укажите список портов или один старый порт')
+        return self
+
+    def bindings(self):return [p.binding() for p in self.ports] if self.ports is not None else [{'local_port':self.local_port,'public_port':self.local_port,'scheme':self.scheme}]
 
     @field_validator('name')
     @classmethod
@@ -242,23 +258,17 @@ async def device_principals(db,proposed,before,requested):
     proposed['principals']=principals
 
 
-@router.post('/resources',dependencies=[Depends(require_feature)])
-async def create_device(body:DeviceCreate,db=Depends(get_db)):
+async def save_device(body,db,resource_id=None):
     async with lock:
         before=read_policy()
         if before['revision']!=body.revision:raise HTTPException(409,'Список изменился. Обновите страницу')
-        metadata=read_management()
-        if metadata.get('device_management')!=1:raise HTTPException(409,'Сначала обновите сервер и домашний агент для добавления устройств')
-        if any(r.get('local_address')==body.local_address and r.get('local_port')==body.local_port for r in before['resources']):raise HTTPException(409,'Устройство с таким адресом и портом уже добавлено')
-        used={r['id'] for r in before['resources']}
-        rid=next((i for i in range(1,65) if i not in used),None)
-        if rid is None:raise HTTPException(422,'Можно добавить не более 64 устройств')
-        proposed=json.loads(json.dumps(before))
-        resource={'id':rid,'name':body.name,'local_address':body.local_address,'local_port':body.local_port,'scheme':body.scheme,
-                  'domain':f'device-{rid}.'+before['resources'][0]['domain'].split('.',1)[1] if before['resources'] else f'device-{rid}.private.invalid',
-                  'virtual_ip':f'198.18.255.{rid}','public_port':body.local_port,'relay_port':17999+rid,'enabled':True,'client_ids':sorted(set(body.client_ids))}
-        proposed['resources'].append(resource);proposed['revision']+=1
-        await device_principals(db,proposed,before,body.client_ids)
+        if read_management().get('device_management')!=1:raise HTTPException(409,'Сначала обновите сервер и домашний агент для управления устройствами')
+        try:proposed,rid=devices.replace(before,name=body.name,address=body.local_address,ports=body.bindings(),client_ids=body.client_ids,device_id=resource_id)
+        except KeyError:raise HTTPException(404,'Устройство не найдено') from None
+        except devices.DeviceConflict as error:raise HTTPException(409,str(error)) from None
+        except ValueError as error:raise HTTPException(422,str(error)) from None
+        previous=set(devices.members(before,resource_id)[0]['client_ids']) if resource_id is not None else set()
+        await device_principals(db,proposed,before,set(body.client_ids)-previous)
         write_policy(proposed)
         try:
             ok,_=await ClientService.sync_xray_clients(db)
@@ -266,9 +276,20 @@ async def create_device(body:DeviceCreate,db=Depends(get_db)):
         except Exception:
             before['revision']=proposed['revision']+1;write_policy(before)
             await ClientService.restore_committed_configs(db)
-            raise HTTPException(503,'Не удалось добавить устройство. Предыдущие настройки восстановлены') from None
-        log_event('info','settings','Добавлено локальное устройство',{'resource_id':rid,'name':body.name})
-        return {'ok':True,'id':rid,'revision':proposed['revision'],'pending_approval':(body.local_address,body.local_port) not in approved_targets(proposed)}
+            raise HTTPException(503,'Не удалось сохранить устройство. Предыдущие настройки восстановлены') from None
+        log_event('info','settings','Сохранено локальное устройство',{'resource_id':rid,'name':body.name})
+        approved=approved_targets(proposed)
+        return {'ok':True,'id':rid,'revision':proposed['revision'],'pending_approval':any((body.local_address,p['local_port']) not in approved for p in body.bindings())}
+
+
+@router.post('/resources',dependencies=[Depends(require_feature)])
+async def create_device(body:DeviceCreate,db=Depends(get_db)):
+    return await save_device(body,db)
+
+
+@router.put('/resources/{resource_id}',dependencies=[Depends(require_feature)])
+async def edit_device(resource_id:int,body:DeviceCreate,db=Depends(get_db)):
+    return await save_device(body,db,resource_id)
 
 
 @router.put('/resources/{resource_id}/access',dependencies=[Depends(require_feature)])
@@ -286,7 +307,9 @@ async def update_access(resource_id:int,body:AccessUpdate,db=Depends(get_db)):
         added=requested-set(resource['client_ids'])
         if not added<=eligible:raise HTTPException(422,'Нужен активный клиент с доступным профилем VLESS')
         needs_sync=bool(added or (body.enabled and not resource['enabled']))
-        resource['client_ids']=sorted(requested);resource['enabled']=body.enabled;proposed['revision']+=1
+        for member in devices.members(proposed,resource_id):
+            member['client_ids']=sorted(requested);member['enabled']=body.enabled
+        proposed['revision']+=1
         if needs_sync:
             settings={s.key:s.value for s in (await db.execute(select(Setting))).scalars()}
             expanded=expand_profiles(raw,settings);base={p.id:p for p,c in raw}
