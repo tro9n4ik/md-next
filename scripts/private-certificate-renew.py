@@ -46,6 +46,9 @@ class Renewal:
     def owned_directory(self,path,mode=0o700):
         if not path.exists():path.mkdir(mode=mode)
         if path.is_symlink() or path.stat().st_uid!=0 or path.stat().st_mode&0o022:raise RenewalError('PNA_RENEW_STATE')
+        # The privileged helper runs with umask 077; certificate directories
+        # must still be traversable by the dedicated service group.
+        os.chmod(path,mode)
 
     def authorize(self,value):
         self.m.private_state();self.manifest=self.m.read(self.m.STATE/'manifest.json')
@@ -224,13 +227,110 @@ class Renewal:
             raise RenewalError('PNA_RENEW_STATE') from None
 
 
+class LegacyRenewal(Renewal):
+    """Explicit root-enrolled preview installations; never adopted by HTTP."""
+    def authorize(self,value):
+        self.m.private_state()
+        self.manifest=json.loads(self.read_file(self.m.STATE/'manifest.json'))
+        if self.manifest.get('legacy_version')!=1:raise RenewalError('PNA_RENEW_STATE')
+        from dotenv import dotenv_values
+        env=dotenv_values(self.m.ROOT/'backend/.env',interpolate=False)
+        primary=self.m.contract.primary_url(env.get('PANEL_PUBLIC_URL',''))
+        self.secret=env.get('JWT_SECRET_KEY')
+        if env.get('MDNEXT_MIGRATION_STAGING')=='1' or not self.m.feature_enabled():raise RenewalError()
+        if not self.secret or self.manifest['binding']!=hashlib.sha256((primary+'\0'+self.secret).encode()).hexdigest():raise RenewalError('PNA_RENEW_STATE')
+        self.domain=urlsplit(primary).hostname
+        self.agent=json.loads(self.read_file(self.m.STATE/'bundle/agent/agent.json'))
+        if value['agent_id']!=self.agent['agent_id']:raise RenewalError()
+        registry=self.m.ACCESS.parent/'md-next-private-relay/registry.db'
+        with closing(sqlite3.connect(registry.as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
+            row=db.execute('SELECT credential_hash,revoked FROM agents WHERE id=?',(value['agent_id'],)).fetchone()
+        if not row or row[1] or not hmac.compare_digest(row[0],hashlib.sha256(value['credential'].encode()).hexdigest()):raise RenewalError()
+        return verify(value,self.read_file(self.m.STATE/'bundle/agent/agent.pem'),now=self.now.timestamp())
+
+
+def legacy_runtime(runtime):
+    from types import SimpleNamespace
+    result=SimpleNamespace(**vars(runtime))
+    result.STATE=runtime.STATE.with_name('private-legacy')
+    def secure_state():
+        for path in (result.STATE,*result.STATE.parents):
+            info=path.lstat()
+            if stat.S_ISLNK(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022:raise RenewalError('PNA_RENEW_STATE')
+        if result.STATE.stat().st_mode&0o077:raise RenewalError('PNA_RENEW_STATE')
+    result.private_state=secure_state
+    return result
+
+
+def adopt_legacy(runtime,source):
+    """Root CLI only. Source is a root-owned bundle obtained from the owner's NAS."""
+    if (runtime.STATE/'manifest.json').exists():raise RenewalError('PNA_RENEW_STATE')
+    target=legacy_runtime(runtime)
+    if target.STATE.exists():raise RenewalError('PNA_RENEW_STATE')
+    check=Renewal(runtime)
+    # Refuse writable or symlinked ancestors of the recovery bundle and services.
+    for path in (source,*source.parents,runtime.RELAY,*runtime.RELAY.parents,*runtime.ACCESS.parents):
+        info=path.lstat()
+        if stat.S_ISLNK(info.st_mode) or info.st_uid!=0 or info.st_mode&(0o002 if path==runtime.ACCESS else 0o022):raise RenewalError('PNA_RENEW_STATE')
+    # Legacy ACCESS is intentionally owned by the API account, not a trust anchor.
+    if runtime.ACCESS.is_symlink() or runtime.ACCESS.stat().st_mode&0o002:raise RenewalError('PNA_RENEW_STATE')
+    if source.stat().st_mode&0o077:raise RenewalError('PNA_RENEW_STATE')
+    bundle=json.loads(check.read_file(source))
+    agent=bundle['config'];certs=bundle['certificates']
+    if bundle.get('format')!=1 or not re.fullmatch('[a-f0-9]{32}',agent['agent_id']):raise RenewalError()
+    from dotenv import dotenv_values
+    env=dotenv_values(runtime.ROOT/'backend/.env',interpolate=False)
+    primary=runtime.contract.primary_url(env.get('PANEL_PUBLIC_URL',''));secret=env.get('JWT_SECRET_KEY')
+    if not secret or not runtime.feature_enabled() or env.get('MDNEXT_MIGRATION_STAGING')=='1':raise RenewalError()
+    if urlsplit(agent['control_url']).hostname!=urlsplit(primary).hostname:raise RenewalError()
+    certificate=x509.load_pem_x509_certificate(certs['certificate_pem'].encode())
+    key=serialization.load_pem_private_key(certs['private_key_pem'].encode(),password=None)
+    if not isinstance(key,ec.EllipticCurvePrivateKey) or not isinstance(key.curve,ec.SECP256R1):raise RenewalError()
+    if pki.public_bytes(certificate.public_key())!=pki.public_bytes(key.public_key()):raise RenewalError()
+    names=certificate.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
+    if len(names)!=1 or names[0].value!=agent['agent_id']:raise RenewalError()
+    # The current server CA, rather than API-writable encrypted recovery JSON,
+    # must vouch for the explicitly supplied certificate (even if it expired).
+    ca=x509.load_pem_x509_certificate(check.read_file(runtime.RELAY/'ca.pem'))
+    certificate.verify_directly_issued_by(ca)
+    policy=json.loads((runtime.ACCESS/'access.json').read_text('utf-8'))
+    registry=runtime.ACCESS.parent/'md-next-private-relay/registry.db'
+    if policy.get('agent_id')!=agent['agent_id'] or policy.get('agent_registry')!=str(registry):raise RenewalError()
+    with closing(sqlite3.connect(registry.as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
+        row=db.execute('SELECT credential_hash,revoked FROM agents WHERE id=?',(agent['agent_id'],)).fetchone()
+    if not row or row[1] or not hmac.compare_digest(row[0],hashlib.sha256(agent['credential'].encode()).hexdigest()):raise RenewalError()
+    units={}
+    for name in ('md-next-private-control','md-next-private-relay'):
+        path=runtime.UNITS/(name+'.service');units[name]=hashlib.sha256(check.read_file(path)).hexdigest()
+    control=json.loads(check.read_file(runtime.RELAY/'control.json'))
+    expected={'registry':str(registry),'certificate':str(runtime.RELAY/'server.pem'),'private_key':str(runtime.RELAY/'server.key'),'agent_ca':str(runtime.RELAY/'ca.pem'),'resource_policy':str(runtime.ACCESS/'access.json')}
+    if any(control.get(k)!=v for k,v in expected.items()):raise RenewalError('PNA_RENEW_STATE')
+    frps=json.loads(check.read_file(runtime.RELAY/'frps.json'))
+    tls=frps['transport']['tls']
+    if any(tls.get(k)!=str(runtime.RELAY/v) for k,v in {'certFile':'server.pem','keyFile':'server.key','trustedCaFile':'ca.pem'}.items()):raise RenewalError('PNA_RENEW_STATE')
+    # Check every input before publishing root trust. This operation never
+    # changes resource permissions, registries, unit files or active services.
+    with runtime.locked(runtime.STATE.parent/'maintenance.lock'):
+        target.STATE.mkdir(mode=0o700)
+        target.private_state()
+        for role in ('agent','server'):(target.STATE/'bundle'/role).mkdir(parents=True,mode=0o700)
+        for name,value in {'agent.json':json.dumps(agent).encode(),'agent.pem':certs['certificate_pem'].encode(),'agent.key':certs['private_key_pem'].encode(),'ca.pem':check.read_file(runtime.RELAY/'ca.pem')}.items():runtime.write(target.STATE/'bundle/agent'/name,value)
+        for name in ('server.pem','server.key','ca.pem'):runtime.write(target.STATE/'bundle/server'/name,check.read_file(runtime.RELAY/name))
+        runtime.write(target.STATE/'manifest.json',{'legacy_version':1,'binding':hashlib.sha256((primary+'\0'+secret).encode()).hexdigest(),'units':units})
+    return {'ok':True,'message':'Старая установка зарегистрирована для автопродления. Агент повторит запрос автоматически.'}
+
+
 def main():
     if os.geteuid()!=0:raise RenewalError('PNA_RENEW_STATE')
     spec=importlib.util.spec_from_file_location('certificate_runtime',Path(__file__).with_name('private-network-setup.py'))
     runtime=importlib.util.module_from_spec(spec);spec.loader.exec_module(runtime)
+    if len(sys.argv)==3 and sys.argv[1]=='--adopt-legacy':return adopt_legacy(runtime,Path(sys.argv[2]))
+    if (runtime.STATE.with_name('private-legacy')/'manifest.json').exists():
+        runtime=legacy_runtime(runtime);handler=LegacyRenewal(runtime)
+    else:handler=Renewal(runtime)
     payload=sys.stdin.buffer.read(32769)
     if len(payload)>32768:raise RenewalError()
-    return Renewal(runtime).renew(json.loads(payload))
+    return handler.renew(json.loads(payload))
 
 
 if __name__=='__main__':

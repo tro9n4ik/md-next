@@ -77,3 +77,17 @@ async def test_administrator_session_is_not_an_agent_credential(renewal_api,auth
             response=await client.post('/api/v1/private-networks/agent/renew',json=payload,headers=auth_headers)
             assert response.status_code==403
         assert not call.called
+
+
+@pytest.mark.asyncio
+async def test_legacy_registration_still_requires_root_enrollment(renewal_api,monkeypatch):
+    body,headers,call,_=renewal_api
+    policy_path=api.STATE/'access.json'
+    policy=json.loads(policy_path.read_text());policy.pop('managed_setup')
+    policy_path.write_text(json.dumps(policy))
+    call.return_value=(1,json.dumps({'code':'PNA_RENEW_STATE'}),'')
+    async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
+        response=await client.post('/api/v1/private-networks/agent/renew',json=body,headers=headers)
+        assert response.status_code==503
+        assert response.json()['detail']['code']=='PNA_RENEW_STATE'
+        assert call.called

@@ -127,13 +127,13 @@ def dispatch(request):
         result=subprocess.run(['/opt/md-next/backend/venv/bin/python','-I',str(LIB/'private-certificate-renew.py')],
             input=payload,capture_output=True,timeout=60)
         return [result.returncode,result.stdout.decode('utf-8'),'']
-    if operation in {'private-setup-status','private-setup-start'}:
-        if set(request) != ({'operation'} if operation=='private-setup-status' else {'operation','parameters'}):
+    if operation in {'private-setup-status','private-setup-start','private-setup-remove'}:
+        if set(request) != ({'operation'} if operation!='private-setup-start' else {'operation','parameters'}):
             raise ValueError('Invalid private setup request')
         spec=importlib.util.spec_from_file_location('private_setup',LIB/'private-network-setup.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         try:
-            data=module.status() if operation=='private-setup-status' else module.start(request['parameters'])
+            data=module.status() if operation=='private-setup-status' else module.remove_agent() if operation=='private-setup-remove' else module.start(request['parameters'])
             return [0,json.dumps(data),'']
         except Exception as error:
             code=getattr(error,'code','PNA_INTERNAL')

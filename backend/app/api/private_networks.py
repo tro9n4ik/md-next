@@ -97,7 +97,7 @@ class SetupRequest(BaseModel):
 async def setup_call(operation,**fields):
     try:
         if not privileges.enabled():raise RuntimeError()
-        code,output,_=await privileges.call(operation,timeout=25,**fields)
+        code,output,_=await privileges.call(operation,timeout=90 if operation=='private-setup-remove' else 25,**fields)
         result=json.loads(output)
         if code:
             key=result.get('code','PNA_INTERNAL')
@@ -121,6 +121,24 @@ async def setup_start(body:SetupRequest,response:Response):
     except setup_contract.SetupError as error:raise HTTPException(422,str(error)) from None
     async with lock:
         return await setup_call('private-setup-start',parameters=parameters)
+
+class RemoveAgentRequest(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    confirm:Literal['delete-agent']
+
+
+@router.delete('/agent')
+async def remove_agent(body:RemoveAgentRequest,response:Response,db=Depends(get_db)):
+    response.headers['Cache-Control']='no-store'
+    async with lock:
+        result=await setup_call('private-setup-remove')
+        try:
+            ok,_=await ClientService.sync_xray_clients(db)
+            if not ok:raise RuntimeError()
+        except Exception:raise HTTPException(503,'Агент удалён. Не удалось обновить маршруты VPN; повторите синхронизацию') from None
+        log_event('warning','settings','Владелец удалил домашнего агента',{})
+        return result
+
 
 def approved_targets(policy):
     try:
