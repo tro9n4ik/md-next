@@ -214,7 +214,10 @@ def test_real_private_setup_retry_permissions_and_agent():
         def publish_control(value):worker.write(control_path,value,control_info.st_mode&0o777,control_info.st_uid,control_info.st_gid)
         def publish_policy(value):worker.write(access/'access.json',value,policy_info.st_mode&0o777,policy_info.st_uid,policy_info.st_gid)
         original_policy=worker.read(access/'access.json');stamp=control_path.stat().st_mtime_ns
-        second=registry.with_name('replacement.db');shutil.copy2(registry,second)
+        second=registry.with_name('replacement.db')
+        with sqlite3.connect(registry) as source,sqlite3.connect(second) as destination:
+            source.backup(destination);destination.execute('UPDATE agents SET last_seen=NULL')
+        second.chmod(registry.stat().st_mode&0o777)
         os.chown(second,registry.stat().st_uid,registry.stat().st_gid)
         changed_control=original_control|{'registry':str(second)}
         changed_policy=original_policy|{'agent_registry':str(second)}
