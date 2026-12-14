@@ -78,12 +78,18 @@ def main(output):
         raise RuntimeError('Сборка требует чистые отслеживаемые исходники: '+', '.join(changed))
     (public/'IMAGE-PROVENANCE.json').write_text(json.dumps(details,indent=2)+'\n')
     for name in ('LICENSE-MD-Next','LICENSE-FRP','LICENSE-Go','LICENSE-certifi'):shutil.copyfile(source/name,public/name)
-    command('sudo','--preserve-env=GITHUB_ACTIONS',shutil.which('python') or 'python3',ROOT/'scripts/test-synology-image.py')
-    (public/'TEST-RESULTS.json').write_text(json.dumps({'version':'0.4.0','tests':[
+    report={'version':'0.4.0','status':'pending','tests':[
         'go vet and race tests in CI','verified FRP archive SHA-256','source-built static Linux agent',
+        'unpacked folder: fresh image, GUI-style pull and ordinary compose up without docker load',
+        'offline build with File Station-style non-executable files',
         'Docker Compose init ownership and configurable port','first setup without login, chosen password and restart',
-        'non-root readonly agent, bounded capabilities and isolated init']},indent=2)+'\n')
+        'non-root readonly agent, bounded capabilities and isolated init']}
+    (public/'TEST-RESULTS.json').write_text(json.dumps(report,indent=2)+'\n')
     packager=load('synology_packager',ROOT/'scripts/package-synology-agent.py')
+    packager.build(public,output/'probe',expected_image_sha256=details['image_archive_sha256'])
+    command('sudo','--preserve-env=GITHUB_ACTIONS',shutil.which('python') or 'python3',ROOT/'scripts/test-synology-image.py',
+        '--package',output/'probe'/packager.BUNDLE)
+    report['status']='passed';(public/'TEST-RESULTS.json').write_text(json.dumps(report,indent=2)+'\n')
     packager.build(public,output/'release',expected_image_sha256=details['image_archive_sha256'])
 
 
