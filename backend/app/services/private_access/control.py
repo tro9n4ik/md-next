@@ -8,10 +8,13 @@ import ssl
 import threading
 import time
 import ipaddress
+import hashlib
+import logging
 import sqlite3
 from pathlib import Path
 
 from .registration import Registry
+logger=logging.getLogger(__name__)
 
 
 class Configuration:
@@ -54,17 +57,38 @@ def make_server(address,registry: Registry,configuration: Configuration,*,certif
     class Handler(BaseHTTPRequestHandler):
         protocol_version='HTTP/1.1'
         def log_message(self,*args):pass
+        def respond(self,status,value):
+            data=json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header('Content-Type','application/json')
+            self.send_header('Cache-Control','no-store')
+            self.send_header('Content-Length',str(len(data)))
+            self.send_header('Connection','close')
+            if status==503:self.send_header('Retry-After','5')
+            self.end_headers();self.wfile.write(data);self.close_connection=True
         def do_GET(self):
             # The certificate CN, HTTP identity and bearer credential must all agree.
             peer=self.connection.getpeercert()
             names=[value for group in peer.get('subject',()) for key,value in group if key=='commonName']
+            if self.path=='/health':
+                try:
+                    if len(names)!=1 or not re.fullmatch(r'[a-f0-9]{32}',names[0]) or not registry.ready(names[0]):
+                        self.respond(403,{'error':'access_denied'});return
+                    value=configuration.snapshot(names[0])
+                    self.respond(200,{'status':'ready'}) if value else self.respond(503,{'error':'PNA_CONTROL_POLICY'})
+                except (sqlite3.Error,OSError):
+                    self.respond(503,{'error':'PNA_CONTROL_REGISTRY'})
+                return
             agent=self.headers.get('X-MD-Agent','')
             auth=self.headers.get('Authorization','')
             version=self.headers.get('X-MD-Version','')
-            permitted=(self.path=='/v1/config' and len(names)==1 and re.fullmatch(r'[a-f0-9]{32}',agent)
+            try:permitted=(self.path=='/v1/config' and len(names)==1 and re.fullmatch(r'[a-f0-9]{32}',agent)
                        and hmac.compare_digest(names[0],agent) and auth.startswith('Bearer ')
                        and re.fullmatch(r'[A-Za-z0-9_-]{43,128}',auth[7:])
                        and registry.heartbeat(agent,auth[7:],version,now=time.time()))
+            except (sqlite3.Error,OSError) as error:
+                logger.warning('PNA_CONTROL_REGISTRY: %s',type(error).__name__)
+                self.respond(503,{'error':'PNA_CONTROL_REGISTRY'});return
             value=configuration.snapshot(agent) if permitted else None
             if value and self.headers.get('X-MD-Targets'):
                 try:
@@ -76,13 +100,10 @@ def make_server(address,registry: Registry,configuration: Configuration,*,certif
                         if not ip.is_private or ip.is_loopback or ip.is_link_local:raise ValueError()
                     registry.advertise_targets(agent,auth[7:],targets)
                 except (ValueError,TypeError,KeyError):pass
-            data=json.dumps(value if value else {'error':'access_denied'}).encode()
-            self.send_response(200 if value else 403)
-            self.send_header('Content-Type','application/json')
-            self.send_header('Cache-Control','no-store')
-            self.send_header('Content-Length',str(len(data)))
-            self.send_header('Connection','close')
-            self.end_headers();self.wfile.write(data);self.close_connection=True
+                except (sqlite3.Error,OSError) as error:
+                    logger.warning('PNA_CONTROL_REGISTRY: %s',type(error).__name__)
+                    self.respond(503,{'error':'PNA_CONTROL_REGISTRY'});return
+            self.respond(200 if value else 403,value if value else {'error':'access_denied'})
     class Server(ThreadingHTTPServer):
         daemon_threads=True
         def __init__(self,*args,**kwargs):
@@ -111,21 +132,37 @@ def make_server(address,registry: Registry,configuration: Configuration,*,certif
     return Server(address,Handler)
 
 
+def watch_configuration(path,initial,server,stopped,changed,*,interval=1):
+    # Files are published atomically by root. Hash contents rather than mtime:
+    # backup restoration may preserve the original timestamp.
+    while not stopped.wait(interval):
+        try:current=hashlib.sha256(path.read_bytes()).digest()
+        except OSError:current=None
+        if current!=initial:
+            changed.set();server.shutdown();return
+
+
 def main():
     import argparse
     from pathlib import Path
     parser=argparse.ArgumentParser(description='Изолированный control API домашнего агента')
     parser.add_argument('--config',type=Path,required=True)
     args=parser.parse_args()
-    config=json.loads(args.config.read_text('utf-8'))
+    raw=args.config.read_bytes();config=json.loads(raw)
     snapshots=Configuration(config.get('resource_policy'))
     snapshot=config['snapshot']
     snapshots.publish(config['agent_id'],snapshot['revision'],snapshot['resources'],snapshot['lease_seconds'])
-    server=make_server((config['bind_address'],config['port']),Registry(config['registry']),snapshots,
+    server=make_server((config['bind_address'],config['port']),Registry(config['registry'],create=False),snapshots,
         certificate=config['certificate'],private_key=config['private_key'],agent_ca=config['agent_ca'])
+    stopped=threading.Event();changed=threading.Event()
+    watcher=threading.Thread(target=watch_configuration,args=(args.config,hashlib.sha256(raw).digest(),server,stopped,changed),daemon=True)
+    watcher.start()
     try:server.serve_forever()
     except KeyboardInterrupt:pass
-    finally:server.server_close()
+    finally:stopped.set();server.server_close();watcher.join(timeout=2)
+    if changed.is_set():
+        logger.warning('PNA_CONTROL_CONFIG_CHANGED: reloading via systemd')
+        raise SystemExit(75)
 
 
 if __name__=='__main__':main()

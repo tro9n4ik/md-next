@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
+from pathlib import Path
 from contextlib import contextmanager
 
 
@@ -11,9 +12,9 @@ def digest(token: str) -> str:
 
 
 class Registry:
-    def __init__(self, path):
+    def __init__(self, path, *, create=True):
         self.path=path
-        with self.connect() as db:
+        with self.connect(create=create) as db:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS invites(
                   hash TEXT PRIMARY KEY, expires REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0);
@@ -31,11 +32,19 @@ class Registry:
                        (json.dumps(targets),agent_id,digest(credential)))
 
     @contextmanager
-    def connect(self):
-        connection=sqlite3.connect(self.path,timeout=10)
+    def connect(self, *, create=False, timeout=10):
+        # A stale service path must never silently create an empty registry.
+        uri=Path(self.path).absolute().as_uri()+'?mode='+('rwc' if create else 'rw')
+        connection=sqlite3.connect(uri,uri=True,timeout=timeout)
         try:
             with connection:yield connection
         finally:connection.close()
+
+    def ready(self,agent_id):
+        """Check real write access without changing a heartbeat or credential."""
+        with self.connect(timeout=1) as db:
+            db.execute('BEGIN IMMEDIATE')
+            return bool(db.execute('SELECT 1 FROM agents WHERE id=? AND revoked=0',(agent_id,)).fetchone())
 
     def invite(self, *, now: float, ttl: int=600) -> str:
         if not 30<=ttl<=86400:raise ValueError('Недопустимый срок токена')
@@ -58,7 +67,7 @@ class Registry:
 
     def heartbeat(self, agent_id: str, credential: str, version: str, *, now: float) -> bool:
         if not version or len(version)>32:return False
-        with self.connect() as db:
+        with self.connect(timeout=1) as db:
             result=db.execute('UPDATE agents SET version=?,last_seen=? WHERE id=? AND credential_hash=? AND revoked=0',
                               (version,now,agent_id,digest(credential)))
             return result.rowcount==1

@@ -7,6 +7,7 @@ try:
 except ImportError:
     fcntl=None
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -470,7 +471,7 @@ def repair_permissions():
 
 
 def verify_services(folder,primary):
-    # TLS handshake only: do not fake a NAS heartbeat/online status.
+    # Check the live registry without faking a NAS heartbeat/online status.
     from urllib.parse import urlsplit
     context=ssl.create_default_context(cafile=str(folder/'agent/ca.pem'))
     context.load_cert_chain(folder/'agent/agent.pem',folder/'agent/agent.key')
@@ -478,10 +479,35 @@ def verify_services(folder,primary):
     while time.monotonic()<deadline:
         try:
             if any(run('systemctl','is-active','--quiet',name,check=False).returncode for name in NAMES):raise OSError()
-            with socket.create_connection(('127.0.0.1',contract.CONTROL_PORT),timeout=2) as connection:
-                with context.wrap_socket(connection,server_hostname=urlsplit(primary).hostname):return
-        except (OSError,ssl.SSLError):time.sleep(0.5)
+            with socket.create_connection(('127.0.0.1',contract.CONTROL_PORT),timeout=4) as connection:
+                with context.wrap_socket(connection,server_hostname=urlsplit(primary).hostname) as secured:
+                    secured.sendall(b'GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+                    response=http.client.HTTPResponse(secured);response.begin()
+                    if response.status==200 and json.loads(response.read(1024)).get('status')=='ready':return
+        except (OSError,http.client.HTTPException,ValueError,AttributeError):pass
+        time.sleep(0.5)
     raise Error('PNA_SERVICES')
+
+
+def refresh_services():
+    """Reload only active, root-enrolled Python consumers after code updates."""
+    state=STATE;manifest_path=state/'manifest.json'
+    if not manifest_path.exists():
+        state=STATE.with_name('private-legacy');manifest_path=state/'manifest.json'
+        if not manifest_path.exists():return []
+    if state.is_symlink() or state.stat().st_uid!=0 or state.stat().st_mode&0o077:raise Error('PNA_OCCUPIED')
+    manifest=read(manifest_path)
+    if not manifest.get('ready') and manifest.get('legacy_version')!=1:return []
+    if (ROOT/'backend/.env').is_file() and 'MDNEXT_MIGRATION_STAGING=1' in (ROOT/'backend/.env').read_text().splitlines():return []
+    active=[]
+    for name in ('md-next-private-control','md-next-private-gateway'):
+        expected=manifest.get('units',{}).get(name)
+        if not expected:continue
+        path=UNITS/(name+'.service')
+        if path.is_symlink() or not path.is_file() or path.stat().st_uid!=0 or path.stat().st_mode&0o022 or hashlib.sha256(path.read_bytes()).hexdigest()!=expected:raise Error('PNA_OCCUPIED')
+        if run('systemctl','is-active','--quiet',name,check=False).returncode==0:active.append(name)
+    if active and run('systemctl','try-restart',*active,check=False,timeout=45).returncode:raise Error('PNA_SERVICES')
+    return active
 
 
 def worker():
@@ -637,13 +663,19 @@ def uninstall():
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=('worker','firewall','firewall-remove','uninstall','repair-permissions'))
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=('worker','firewall','firewall-remove','uninstall','repair-permissions','refresh-services'))
+    parser.add_argument('--maintenance-held',action='store_true',help='Root deployment already owns the maintenance lock')
     args=parser.parse_args()
     if fcntl is None or not hasattr(os,'geteuid') or os.geteuid()!=0:raise Error('PNA_PERMISSIONS')
     if args.action=='worker':
         sys.path.insert(0,str(ROOT/'backend'))
         return worker()
-    if args.action=='repair-permissions':repair_permissions()
+    if args.action=='refresh-services':
+        if args.maintenance_held:refresh_services()
+        else:
+            with locked(STATE.parent/'maintenance.lock'):refresh_services()
+    elif args.maintenance_held:raise Error('PNA_OCCUPIED')
+    elif args.action=='repair-permissions':repair_permissions()
     elif args.action=='uninstall':uninstall()
     else:firewall(remove=args.action=='firewall-remove')
     return 0

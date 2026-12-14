@@ -199,6 +199,39 @@ def test_real_private_setup_retry_permissions_and_agent():
         worker.verify_services(state/'bundle','https://'+host)
         assert hashlib.sha256((state/'bundle/agent/agent.key').read_bytes()).hexdigest()==key_hash
         for name in worker.NAMES:assert command('systemctl','is-enabled',name).stdout.strip()=='enabled'
+        # A code update refreshes only the two owned Python consumers; FRP and
+        # unrelated VPN services are deliberately outside this operation.
+        def pid(name):return command('systemctl','show',name,'-p','MainPID','--value').stdout.strip()
+        relay_pid=pid('md-next-private-relay');control_pid=pid('md-next-private-control')
+        assert set(worker.refresh_services())=={'md-next-private-control','md-next-private-gateway'}
+        assert pid('md-next-private-control')!=control_pid
+        assert pid('md-next-private-relay')==relay_pid
+        worker.verify_services(state/'bundle','https://'+host)
+        # The daemon must reload an atomically published registry path even
+        # when copy2/rollback preserves the old configuration timestamp.
+        control_path=relay/'control.json';original_control=worker.read(control_path)
+        control_info=control_path.stat();policy_info=(access/'access.json').stat()
+        def publish_control(value):worker.write(control_path,value,control_info.st_mode&0o777,control_info.st_uid,control_info.st_gid)
+        def publish_policy(value):worker.write(access/'access.json',value,policy_info.st_mode&0o777,policy_info.st_uid,policy_info.st_gid)
+        original_policy=worker.read(access/'access.json');stamp=control_path.stat().st_mtime_ns
+        second=registry.with_name('replacement.db');shutil.copy2(registry,second)
+        os.chown(second,registry.stat().st_uid,registry.stat().st_gid)
+        changed_control=original_control|{'registry':str(second)}
+        changed_policy=original_policy|{'agent_registry':str(second)}
+        publish_policy(changed_policy)
+        control_pid=pid('md-next-private-control');publish_control(changed_control)
+        os.utime(control_path,ns=(stamp,stamp))
+        wait(lambda:pid('md-next-private-control') not in ('0',control_pid))
+        worker.verify_services(state/'bundle','https://'+host)
+        def replacement_seen():
+            with sqlite3.connect(second) as db:seen=db.execute('SELECT last_seen FROM agents').fetchone()[0]
+            return seen and time.time()-seen<5
+        wait(replacement_seen)
+        control_pid=pid('md-next-private-control')
+        publish_policy(original_policy);publish_control(original_control)
+        wait(lambda:pid('md-next-private-control') not in ('0',control_pid))
+        worker.verify_services(state/'bundle','https://'+host);wait(connected)
+        second.unlink()
         # A legacy NAS returns after its client certificate expired. Its old
         # bootstrap had discarded the CA key. Recover over separately verified
         # public HTTPS, rotate only private services, preserve key and ACLs.

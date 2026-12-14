@@ -188,6 +188,8 @@ def main():
                 time.sleep(1)
             else:
                 raise RuntimeError('Backend did not become ready after privilege migration')
+        # These processes import backend code too; reload only owned services.
+        command('/usr/bin/python3',str(LIB/'private-network-setup.py'),'refresh-services','--maintenance-held')
         print('BACKEND_MOVED_TO_MD_NEXT', backup)
     except Exception:
         command('systemctl', 'stop', 'md-next-backend')
