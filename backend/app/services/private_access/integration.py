@@ -3,6 +3,7 @@ import json
 import ipaddress
 import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 DEFAULT_PATH='/var/lib/md-next-private-access/access.json'
@@ -16,7 +17,7 @@ def apply_private_access(config,path=None):
     policy=json.loads(location.read_text())
     if policy.get('database'):
         try:
-            with sqlite3.connect('file:'+policy['database']+'?mode=ro',uri=True,timeout=1) as db:
+            with closing(sqlite3.connect('file:'+policy['database']+'?mode=ro',uri=True,timeout=1)) as db:
                 row=db.execute('SELECT value FROM settings WHERE key=?',('private_networks.enabled',)).fetchone()
                 policy['enabled']=bool(policy.get('enabled') and row and row[0]=='true')
         except sqlite3.Error:policy['enabled']=False

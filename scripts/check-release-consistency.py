@@ -27,11 +27,11 @@ def jpeg_dimensions(data):
     raise AssertionError('Missing JPEG dimensions')
 
 version = (root / 'backend/VERSION').read_text().strip()
-assert re.fullmatch(r'\d+\.\d+\.\d+', version), 'Invalid release version'
+assert re.fullmatch(r'\d+\.\d+\.\d+(?:\.\d+)?', version), 'Invalid release version'
 readme = (root / 'README.md').read_text(encoding='utf-8')
 assert f'Текущая версия: **{version}**' in readme, 'README version is stale'
 changelog = (root / 'CHANGELOG.md').read_text(encoding='utf-8')
-assert re.search(r'^## (\d+\.\d+\.\d+)', changelog, re.M).group(1) == version, 'CHANGELOG version is stale'
+assert re.search(r'^## (\d+\.\d+\.\d+(?:\.\d+)?)', changelog, re.M).group(1) == version, 'CHANGELOG version is stale'
 assets = root / 'docs/assets'
 manifest = json.loads((assets / 'screenshots.json').read_text())
 if manifest['version'] != version:
