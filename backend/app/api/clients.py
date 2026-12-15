@@ -27,6 +27,7 @@ from app.services.events import log_event
 from app.models.setting import Setting
 from app.services.subscription_routes import additional_links, primary_label, read_routes, setting_key, ROUTE_KINDS
 from app.services.happ_routing import build_happ_routing_link
+from app.services.subscription_client import detect_client, adapt_links
 from app.services.adblock import enabled_for_client, ADS_DOMAIN
 from app.services.routing_rules import validate_rule_value
 from app.services.client_limits import access_allowed, expiry_for_period, limit_info, refresh_period, utc
@@ -546,7 +547,7 @@ def wants_subscription_page(request: Request) -> bool:
     if not html:
         return False
     agent = request.headers.get('user-agent', '').lower()
-    if any(client in agent for client in ('happ', 'v2rayng', 'hiddify', 'streisand', 'shadowrocket')):
+    if detect_client(agent).family != 'unknown':
         return False
     mode = request.headers.get('sec-fetch-mode', '').lower()
     if mode:
@@ -604,6 +605,8 @@ async def get_subscription(token: str, request: Request, format: Literal["raw", 
             if cdn_link:
                 links.append(cdn_link)
         links.extend(await additional_links(db, client, profiles, settings, globally_enabled))
+    subscription_client = detect_client(request.headers.get("user-agent", ""))
+    links = adapt_links(links, subscription_client)
     content = base64.b64encode("\n".join(links).encode("utf-8")).decode("ascii")
     dns_rows = (await db.execute(select(Setting).where(Setting.key.like("dns.%")))).scalars().all()
     happ_settings = {row.key: row.value for row in dns_rows}
@@ -630,7 +633,7 @@ async def get_subscription(token: str, request: Request, format: Literal["raw", 
     happ_dns = build_happ_routing_link(happ_settings, adblock_enabled=filtered, dns_hosts=dns_hosts)
     # Happ also accepts the routing link in the decoded subscription body.
     # Keep other clients and empty/disabled subscriptions unchanged.
-    if links and "happ" in request.headers.get("user-agent", "").lower():
+    if links and subscription_client.family == "happ":
         content = base64.b64encode("\n".join([happ_dns, *links]).encode("utf-8")).decode("ascii")
     totals = await db.execute(select(ClientProfile.traffic_up, ClientProfile.traffic_down).where(ClientProfile.client_id == client.id))
     usage = list(totals.all())

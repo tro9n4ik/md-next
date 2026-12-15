@@ -29,6 +29,7 @@ from app.services.subscription_routes import expand_profiles,profile_email
 from app.services import privileges
 from app.services.private_access import setup as setup_contract
 from app.services.private_access import devices
+from app.services.private_access.identity import supported, fingerprint as identity_fingerprint, annotate
 
 STATE=Path('/var/lib/md-next-private-access')
 lock=asyncio.Lock()
@@ -169,7 +170,7 @@ async def overview(response:Response,db=Depends(get_db)):
         if not ready:return {'enabled':True,'available':False,'resources':[],'clients':[],'agent':None,'revision':0}
     clients=list((await db.execute(select(Client).order_by(Client.name,Client.id))).scalars())
     profiles=list((await db.execute(select(ClientProfile))).scalars());kinds=await enabled_profile_kinds(db)
-    eligible={p.client_id for p in profiles if p.kind in kinds and p.kind.startswith('vless_') and p.is_enabled and p.uuid}
+    eligible={p.client_id for p in profiles if p.kind in kinds and supported(p) and p.is_enabled}
     status=None
     try:
         with closing(sqlite3.connect('file:'+policy['agent_registry']+'?mode=ro',uri=True,timeout=1)) as registry:
@@ -242,19 +243,19 @@ class DeviceCreate(BaseModel):
 async def device_principals(db,proposed,before,requested):
     raw=list((await db.execute(select(ClientProfile,Client).join(Client,Client.id==ClientProfile.client_id))).all())
     kinds=await enabled_profile_kinds(db)
-    eligible={c.id for p,c in raw if p.kind in kinds and p.kind.startswith('vless_') and p.is_enabled and p.uuid and access_allowed(c)}
-    if not set(requested)<=eligible:raise HTTPException(422,'Выберите клиентов с активным профилем VLESS')
+    eligible={c.id for p,c in raw if p.kind in kinds and supported(p) and p.is_enabled and access_allowed(c)}
+    if not set(requested)<=eligible:raise HTTPException(422,'Выберите клиентов с активным профилем VLESS или AmneziaWG')
     settings={s.key:s.value for s in (await db.execute(select(Setting))).scalars()}
     selected={i for r in proposed['resources'] if r['enabled'] for i in r['client_ids']}
     old={(p['profile_id'],p['email']):p for p in before['principals']};base={p.id:p for p,c in raw};principals=[]
     for profile,client in expand_profiles(raw,settings):
-        if client.id not in selected or client.id not in eligible or profile.kind not in kinds or not profile.kind.startswith('vless_') or not profile.is_enabled or not profile.uuid:continue
-        email=profile_email(profile,client.id);entry=old.get((profile.id,email));fingerprint=hashlib.sha256(base[profile.id].uuid.encode()).hexdigest()
+        if client.id not in selected or client.id not in eligible or profile.kind not in kinds or not supported(profile) or not profile.is_enabled:continue
+        email=profile_email(profile,client.id);entry=old.get((profile.id,email));fingerprint=identity_fingerprint(base[profile.id])
         if entry is None or entry['profile_fingerprint']!=fingerprint:
             password=secrets.token_urlsafe(32)
             entry={'client_id':client.id,'profile_id':profile.id,'email':email,'username':f'c{client.id}p{profile.id}-'+secrets.token_hex(5),
                    'profile_fingerprint':fingerprint,'outbound_password':password,'password_hash':hashlib.sha256(password.encode()).hexdigest()}
-        principals.append(entry)
+        principals.append(annotate(dict(entry),base[profile.id]))
     proposed['principals']=principals
 
 
@@ -303,10 +304,12 @@ async def update_access(resource_id:int,body:AccessUpdate,db=Depends(get_db)):
         if any(i<=0 for i in requested):raise HTTPException(422,'Недопустимый клиент')
         raw=list((await db.execute(select(ClientProfile,Client).join(Client,Client.id==ClientProfile.client_id))).all())
         kinds=await enabled_profile_kinds(db)
-        eligible={c.id for p,c in raw if p.kind in kinds and p.kind.startswith('vless_') and p.is_enabled and p.uuid and access_allowed(c)}
+        eligible={c.id for p,c in raw if p.kind in kinds and supported(p) and p.is_enabled and access_allowed(c)}
         added=requested-set(resource['client_ids'])
-        if not added<=eligible:raise HTTPException(422,'Нужен активный клиент с доступным профилем VLESS')
-        needs_sync=bool(added or (body.enabled and not resource['enabled']))
+        if not added<=eligible:raise HTTPException(422,'Нужен активный клиент с доступным профилем VLESS или AmneziaWG')
+        known_awg={(p['profile_id'],p.get('profile_fingerprint')) for p in before['principals'] if p.get('kind')=='awg'}
+        missing_awg=body.enabled and any(c.id in requested and p.kind=='awg' and p.kind in kinds and p.is_enabled and supported(p) and (p.id,identity_fingerprint(p)) not in known_awg for p,c in raw)
+        needs_sync=bool(added or missing_awg or (body.enabled and not resource['enabled']))
         for member in devices.members(proposed,resource_id):
             member['client_ids']=sorted(requested);member['enabled']=body.enabled
         proposed['revision']+=1
@@ -316,14 +319,14 @@ async def update_access(resource_id:int,body:AccessUpdate,db=Depends(get_db)):
             selected={i for r in proposed['resources'] if r['enabled'] for i in r['client_ids']}
             existing={(p['profile_id'],p['email']):p for p in before['principals']};principals=[]
             for profile,client in expanded:
-                if client.id not in selected or client.id not in eligible or profile.kind not in kinds or not profile.kind.startswith('vless_') or not profile.is_enabled or not profile.uuid:continue
+                if client.id not in selected or client.id not in eligible or profile.kind not in kinds or not supported(profile) or not profile.is_enabled:continue
                 email=profile_email(profile,client.id);entry=existing.get((profile.id,email))
-                fingerprint=hashlib.sha256(base[profile.id].uuid.encode()).hexdigest()
+                fingerprint=identity_fingerprint(base[profile.id])
                 if entry is None or entry['profile_fingerprint']!=fingerprint:
                     password=secrets.token_urlsafe(32)
                     entry={'client_id':client.id,'profile_id':profile.id,'email':email,'username':f'c{client.id}p{profile.id}-'+secrets.token_hex(5),
                            'profile_fingerprint':fingerprint,'outbound_password':password,'password_hash':hashlib.sha256(password.encode()).hexdigest()}
-                principals.append(entry)
+                principals.append(annotate(dict(entry),base[profile.id]))
             proposed['principals']=principals
         write_policy(proposed)
         if needs_sync:
