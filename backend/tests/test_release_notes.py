@@ -12,3 +12,14 @@ def test_notes_include_all_new_versions_and_render_plain_text(tmp_path):
     (tmp_path/'release-notes.json').write_bytes(data)
     assert installed_notes(tmp_path)[0]['title']=='Новая версия'
     with pytest.raises(ValueError):parse_notes(b' '*131073)
+
+
+def test_hotfix_versions_are_newer_and_displayed_after_three_part_release():
+    from app.services.release_notes import version_tuple
+    assert version_tuple('2.6.1')==version_tuple('2.6.1.0')
+    assert version_tuple('2.6.1')<version_tuple('2.6.1.1')<version_tuple('2.6.2')
+    payload={'releases':[{'version':'2.6.1.1','title':'Фикс агента','sections':[{'items':['Закрыл SQLite']}]}]}
+    data=json.dumps(payload).encode()
+    assert parse_notes(data,'2.6.1')[0]['version']=='2.6.1.1'
+    assert parse_notes(data,'2.6.1.1')==[]
+    assert version_tuple('2.6.1.1.1')==(0,0,0,0)

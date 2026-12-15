@@ -11,6 +11,7 @@ import ipaddress
 import hashlib
 import logging
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from .registration import Registry
@@ -37,7 +38,7 @@ class Configuration:
                 policy=json.loads(Path(self.policy_path).read_text('utf-8'))
                 if policy['agent_id']!=agent_id:return None
                 if policy.get('database'):
-                    with sqlite3.connect('file:'+policy['database']+'?mode=ro',uri=True,timeout=1) as db:
+                    with closing(sqlite3.connect('file:'+policy['database']+'?mode=ro',uri=True,timeout=1)) as db:
                         row=db.execute('SELECT value FROM settings WHERE key=?',('private_networks.enabled',)).fetchone()
                     if not row or row[0]!='true':policy['enabled']=False
                 resources=[]

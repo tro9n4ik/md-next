@@ -1,12 +1,14 @@
 """Bounded, plain-text release notes for the web updater."""
 import json
+import re
 from pathlib import Path
 
 def version_tuple(value):
-    try:
-        parts=tuple(int(p) for p in value.split('.'))
-        return parts if len(parts)==3 else (0,0,0)
-    except (ValueError,AttributeError):return (0,0,0)
+    if not isinstance(value,str) or not re.fullmatch(r'\d+\.\d+\.\d+(?:\.\d+)?',value):
+        return (0,0,0,0)
+    parts=tuple(map(int,value.split('.')))
+    return parts+(0,)*(4-len(parts))
+
 
 def parse_notes(content,installed=None):
     if len(content)>131072:raise ValueError('Release notes too large')

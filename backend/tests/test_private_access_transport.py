@@ -120,3 +120,35 @@ def test_mtls_identity_credential_and_revocation(tmp_path):
         with pytest.raises(urllib.error.HTTPError) as error:request()
         assert error.value.code==403
     finally:server.shutdown();server.server_close();thread.join()
+
+
+@pytest.mark.parametrize('reader',['control','integration'])
+@pytest.mark.parametrize('broken_schema',[False,True])
+def test_policy_readers_close_panel_connections_even_on_failure(tmp_path,monkeypatch,reader,broken_schema):
+    from app.services.private_access import control,integration
+    database=tmp_path/'panel.db'
+    with sqlite3.connect(database) as db:
+        db.execute('PRAGMA journal_mode=WAL')
+        if not broken_schema:
+            db.execute('CREATE TABLE settings(key TEXT,value TEXT)')
+            db.execute("INSERT INTO settings VALUES('private_networks.enabled','true')")
+    db.close()
+    policy=tmp_path/'policy.json'
+    policy.write_text(json.dumps({'agent_id':'agent','revision':1,'enabled':True,'database':str(database),'resources':[],'principals':[]}))
+    original=sqlite3.connect;connections=[]
+    def connect(*args,**kwargs):
+        connection=original(*args,**kwargs);connections.append(connection);return connection
+    monkeypatch.setattr(sqlite3,'connect',connect)
+    try:
+        for _ in range(64):
+            if reader=='control':
+                result=control.Configuration(policy).snapshot('agent')
+                assert (result is None)==broken_schema
+            else:
+                integration.apply_private_access({'inbounds':[],'outbounds':[],'routing':{'rules':[]}},policy)
+        assert len(connections)==64
+        # Retain references so garbage collection cannot hide an unclosed handle.
+        for connection in connections:
+            with pytest.raises(sqlite3.ProgrammingError):connection.execute('SELECT 1')
+    finally:
+        for connection in connections:connection.close()

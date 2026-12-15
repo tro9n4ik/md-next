@@ -428,8 +428,9 @@ def restore(blob, password, *, rollback=False, target_address=None):
     except (ValueError, KeyError) as error: raise events.MigrationError('MIG_CERTBOT_LAYOUT') from error
     if portable:
         def version(value):
-            if not re.fullmatch(r'\d+\.\d+\.\d+',value):raise events.MigrationError('MIG_SCHEMA')
-            return tuple(map(int,value.split('.')))
+            if not re.fullmatch(r'\d+\.\d+\.\d+(?:\.\d+)?',value):raise events.MigrationError('MIG_SCHEMA')
+            parts=tuple(map(int,value.split('.')))
+            return parts+(0,)*(4-len(parts))
         if version(manifest['version'])>version((ROOT/'backend/VERSION').read_text().strip()):raise events.MigrationError('MIG_SCHEMA')
     if not portable and manifest['version'] != (ROOT/'backend/VERSION').read_text().strip():
         raise RuntimeError('Установите на новом VPS ту же версию панели')
