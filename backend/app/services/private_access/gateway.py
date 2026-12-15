@@ -7,6 +7,8 @@ import ipaddress
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
+from .identity import VLESS, fingerprint, source_ip
 import socket
 import sqlite3
 import time
@@ -42,11 +44,13 @@ class DatabasePolicy:
             row=db.execute('SELECT * FROM clients WHERE id=?',(entry['client_id'],)).fetchone()
             profile=db.execute('SELECT * FROM client_profiles WHERE id=? AND client_id=?',(entry['profile_id'],entry['client_id'])).fetchone()
             if not row or not profile or not profile['is_enabled']:return None
-            if profile['kind'] not in {'vless_reality_tcp','vless_xhttp_reality','vless_xhttp_tls'}:return None
+            if profile['kind'] not in VLESS | {'awg'}:return None
             enabled=db.execute('SELECT value FROM settings WHERE key=?',('profiles.enabled.'+profile['kind'],)).fetchone()
             if enabled and enabled[0].lower() not in ('true','1','yes'):return None
-            if not enabled and profile['kind']!='vless_reality_tcp':return None
-            if not hmac.compare_digest(entry['profile_fingerprint'],hashlib.sha256((profile['uuid'] or '').encode()).hexdigest()):return None
+            if not enabled and profile['kind'] not in {'vless_reality_tcp','awg'}:return None
+            identity=SimpleNamespace(**dict(profile))
+            if profile['kind']=='awg' and (not source_ip(identity) or entry.get('source_ip')!=source_ip(identity)):return None
+            if not hmac.compare_digest(entry['profile_fingerprint'],fingerprint(identity)):return None
             values=dict(row)
             for name in ('created_at','expires_at','traffic_period_start','last_seen_at'):
                 if values.get(name):values[name]=datetime.fromisoformat(values[name])

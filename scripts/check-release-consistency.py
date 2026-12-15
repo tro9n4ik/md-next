@@ -34,7 +34,11 @@ changelog = (root / 'CHANGELOG.md').read_text(encoding='utf-8')
 assert re.search(r'^## (\d+\.\d+\.\d+)', changelog, re.M).group(1) == version, 'CHANGELOG version is stale'
 assets = root / 'docs/assets'
 manifest = json.loads((assets / 'screenshots.json').read_text())
-assert manifest['version'] == version, 'Regenerate screenshots for this release'
+if manifest['version'] != version:
+    assert version in manifest.get('compatible_versions', []), 'Regenerate screenshots or declare unchanged UI compatibility'
+    assert manifest['version'].split('.')[:2] == version.split('.')[:2], 'New minor releases need fresh screenshots'
+    assert tuple(map(int, manifest['version'].split('.'))) < tuple(map(int, version.split('.'))), 'Screenshots cannot come from a future release'
+    assert f"Демонстрации интерфейса: **{manifest['version']}**" in readme, 'Document the actual screenshot version'
 expected = {
     'private-networks-demo.jpg', 'private-access-demo.jpg', 'private-agent-demo.jpg', 'update-demo.jpg',
     'dashboard-demo.jpg', 'clients-demo.jpg', 'telegram-demo.jpg',

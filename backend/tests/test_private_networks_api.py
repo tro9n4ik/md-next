@@ -171,3 +171,27 @@ async def test_edit_device_multiple_ports_shared_grants_and_rollback(private_sta
         assert result.status_code==200
         stored=json.loads((private_state/'access.json').read_text())
         assert all(not r['enabled'] and r['client_ids']==[] for r in api.devices.members(stored,gid))
+
+
+@pytest.mark.asyncio
+async def test_awg_only_client_gets_private_access(private_state,auth_headers):
+    async with AsyncSessionLocal() as db:
+        db.add(Client(id=2,name='AWG only',phone='',email='',is_active=True));await db.flush()
+        db.add(ClientProfile(client_id=2,kind='awg',public_key='peer-key',ip_address='10.8.0.2/32',is_enabled=True));await db.commit()
+    async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
+        response=await client.get('/api/v1/private-networks',headers=auth_headers)
+        assert next(c for c in response.json()['clients'] if c['id']==2)['eligible']
+        with patch.object(api.ClientService,'sync_xray_clients',new_callable=AsyncMock,return_value=(True,'')):
+            response=await client.put('/api/v1/private-networks/resources/1/access',headers=auth_headers,json={'revision':1,'enabled':True,'client_ids':[1,2]})
+        assert response.status_code==200,response.text
+        entry=next(p for p in json.loads((private_state/'access.json').read_text())['principals'] if p['client_id']==2)
+        assert entry['kind']=='awg' and entry['source_ip']=='10.8.0.2'
+        assert 'peer-key' not in json.dumps(entry)
+        # Existing grants created before AWG support acquire the missing identity on save.
+        path=private_state/'access.json';policy=json.loads(path.read_text())
+        policy['principals']=[p for p in policy['principals'] if p.get('kind')!='awg'];path.write_text(json.dumps(policy))
+        with patch.object(api.ClientService,'sync_xray_clients',new_callable=AsyncMock,return_value=(True,'')) as sync:
+            response=await client.put('/api/v1/private-networks/resources/1/access',headers=auth_headers,json={'revision':policy['revision'],'enabled':True,'client_ids':[1,2]})
+            assert response.status_code==200,response.text
+            assert sync.called
+        assert any(p.get('kind')=='awg' for p in json.loads(path.read_text())['principals'])

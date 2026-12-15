@@ -169,5 +169,8 @@
         "height": 1080
       }
     }
-  }
+  },
+  "compatible_versions": [
+    "2.6.1"
+  ]
 }

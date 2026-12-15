@@ -9,7 +9,8 @@ from app.services.private_access.gateway import DatabasePolicy, Destination, Gat
 from app.services.private_access.integration import apply_private_access
 
 
-def test_database_policy_revocation_and_identity(tmp_path):
+@pytest.mark.parametrize('kind',['vless_reality_tcp','awg'])
+def test_database_policy_revocation_and_identity(tmp_path,kind):
     db=sqlite3.connect(tmp_path/'panel.db')
     db.executescript('''CREATE TABLE clients(id INTEGER,name TEXT,is_active INTEGER,access_blocked INTEGER,
         created_at TEXT,expires_at TEXT,monthly_traffic_limit INTEGER,monthly_traffic_up INTEGER,
@@ -25,6 +26,13 @@ def test_database_policy_revocation_and_identity(tmp_path):
         'principals':[{'username':'c1p1','password_hash':hashlib.sha256(b'secret').hexdigest(),'client_id':1,'profile_id':1,
             'profile_fingerprint':hashlib.sha256(b'profile-secret').hexdigest()}],
         'resources':[{'id':1,'domain':'nas.private.example','virtual_ip':'198.18.255.1','public_port':5000,'relay_port':18000,'enabled':True,'client_ids':[1]}]}
+    if kind=='awg':
+        from types import SimpleNamespace
+        from app.services.private_access.identity import fingerprint
+        db.execute('ALTER TABLE client_profiles ADD COLUMN public_key TEXT')
+        db.execute('ALTER TABLE client_profiles ADD COLUMN ip_address TEXT')
+        db.execute("UPDATE client_profiles SET kind='awg', public_key='peer-key',ip_address='10.8.0.2/32'");db.commit()
+        policy['principals'][0].update(kind='awg',source_ip='10.8.0.2',profile_fingerprint=fingerprint(SimpleNamespace(kind='awg',public_key='peer-key',ip_address='10.8.0.2/32')))
     path=tmp_path/'access.json';path.write_text(json.dumps(policy));provider=DatabasePolicy(path)
     def allowed(host='198.18.255.1',port=5000):return provider.resolve('c1p1','secret',host,port)
     try:
@@ -40,8 +48,18 @@ def test_database_policy_revocation_and_identity(tmp_path):
         db.execute("UPDATE settings SET value='false' WHERE key='private_networks.enabled'");db.commit();assert allowed() is None
         db.execute("UPDATE settings SET value='true' WHERE key='private_networks.enabled'");db.commit()
         db.execute('UPDATE client_profiles SET is_enabled=0');db.commit();assert allowed() is None
-        db.execute('UPDATE client_profiles SET is_enabled=1,uuid=?',('regenerated',));db.commit();assert allowed() is None
+        db.execute('UPDATE client_profiles SET is_enabled=1');db.commit()
+        if kind=='awg':
+            db.execute("UPDATE client_profiles SET ip_address='10.8.0.3/32'");db.commit();assert allowed() is None
+            db.execute("UPDATE client_profiles SET ip_address='10.8.0.2/32',public_key='new-key'");db.commit();assert allowed() is None
+            db.execute("UPDATE client_profiles SET public_key='peer-key'");db.commit()
+        else:
+            db.execute('UPDATE client_profiles SET uuid=?',('regenerated',));db.commit();assert allowed() is None
         db.execute('UPDATE client_profiles SET uuid=?',('profile-secret',));db.commit()
+        db.execute("INSERT OR REPLACE INTO settings VALUES('profiles.enabled.'||?, 'false')",(kind,));db.commit();assert allowed() is None
+        db.execute("DELETE FROM settings WHERE key='profiles.enabled.'||?",(kind,));db.commit()
+        db.execute('UPDATE clients SET access_blocked=1');db.commit();assert allowed() is None
+        db.execute('UPDATE clients SET access_blocked=0');db.commit();assert allowed()
         agents.execute('UPDATE agents SET last_seen=0');agents.commit();assert allowed() is None
         agents.execute('UPDATE agents SET last_seen=?,revoked=1',(time.time(),));agents.commit();assert allowed() is None
     finally:db.close();agents.close()
@@ -129,3 +147,26 @@ async def test_browser_parallel_streams_and_disconnected_slot_cleanup():
         release.set()
         for w in writers:w.close()
         listener.close();target.close();await listener.wait_closed();await target.wait_closed()
+
+
+def test_awg_routes_require_tun_peer_and_do_not_allow_anonymous(tmp_path):
+    import copy
+    path=tmp_path/'policy.json'
+    principal={'kind':'awg','source_ip':'10.8.0.2','username':'peer','client_id':1,'email':'unused','outbound_password':'opaque'}
+    policy={'enabled':True,'gateway_port':17600,'principals':[principal],
+        'resources':[{'domain':'nas.private.example','virtual_ip':'198.18.255.1','public_port':5000,'enabled':True,'client_ids':[1]}]}
+    config={'inbounds':[{'tag':'awg-in','protocol':'tun','settings':{'name':'mdawg'}},
+        {'tag':'anonymous','protocol':'socks','port':10808}], 'outbounds':[{'tag':'block'}],
+        'routing':{'rules':[{'type':'field','inboundTag':['awg-in'],'outboundTag':'node-1'}]}}
+    def permits():
+        path.write_text(json.dumps(policy))
+        return [r for r in apply_private_access(copy.deepcopy(config),path)['routing']['rules'] if r['outboundTag'].startswith('private-access-')]
+    rules=permits()
+    assert len(rules)==2
+    assert all(r['source']==['10.8.0.2/32'] and r['inboundTag']==['awg-in'] and 'user' not in r and r['network']=='tcp' for r in rules)
+    policy['principals'].append({**principal,'username':'duplicate'})
+    assert not permits()
+    policy['principals']=[principal];policy['resources'][0]['client_ids']=[2]
+    assert not permits()
+    policy['resources'][0]['client_ids']=[1];principal['source_ip']='bad'
+    assert not permits()
