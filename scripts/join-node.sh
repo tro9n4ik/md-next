@@ -310,10 +310,13 @@ printf 'deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] 
 apt-get update -o Acquire::Retries=1 -o Acquire::https::Timeout=20
 apt-get install -y cloudflare-warp
 systemctl enable --now warp-svc
-# Режим proxy задаётся до регистрации: маршруты SSH и Xray не меняются.
+# Новые версии клиента требуют регистрацию до смены режима.
+# Подключаемся только после настройки локального прокси.
+if ! warp-cli --accept-tos registration show >/dev/null 2>&1; then
+  timeout 40 warp-cli --accept-tos registration new
+fi
 warp-cli --accept-tos mode proxy
 warp-cli --accept-tos proxy port "$port"
-timeout 40 warp-cli --accept-tos registration new
 warp-cli --accept-tos connect
 for attempt in 1 2 3 4 5; do
   if curl -fsS --max-time 8 --socks5-hostname "127.0.0.1:$port" https://www.cloudflare.com/cdn-cgi/trace | grep -qx 'warp=on\|warp=plus'; then
