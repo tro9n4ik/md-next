@@ -547,3 +547,15 @@ test('Определённый регион Google и открытая стра�
   assert.doesNotMatch(html, /border-amber-500|border-red-600/);
   assert.match(html, /Доступ к генерации не подтверждён/);
 });
+
+test('Флаг страны отображается картинкой, а код выводится один раз', () => {
+  const { FlagUrls } = require('../src/contexts/FlagUrls.ts');
+  const { default: CountryFlag } = require('../src/components/ui/CountryFlag.tsx');
+  const render = code => renderToStaticMarkup(React.createElement(FlagUrls.Provider, { value: { FI: '/fi.svg' } },
+    React.createElement(CountryFlag, { code })));
+  const html = render(' fi ');
+  assert.match(html, /<img src="\/fi.svg"/);
+  assert.equal(html.replace(/<[^>]*>/g, ''), 'FI');
+  assert.doesNotMatch(render('ZZ'), /<img/);
+  assert.match(render(null), /Страна ещё не определена/);
+});
