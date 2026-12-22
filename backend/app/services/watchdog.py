@@ -87,7 +87,8 @@ class WatchdogService:
         try:
             async with httpx.AsyncClient(proxy=proxy, timeout=self.probe_timeout, follow_redirects=False, verify=probe_tls_context(), trust_env=False) as client:
                 response = await client.get(self.probe_url)
-                return 200 <= response.status_code < 300, int((time.monotonic() - start) * 1000)
+                ok = response.status_code == 204 if self.probe_url == DEFAULT_PROBE_URL else response.is_success
+                return ok, int((time.monotonic() - start) * 1000)
         except Exception as exc:
             logger.debug("cluster.probe.failed id=%s host=%s reason=%s", node.id, node.host, exc)
             return False, 0
@@ -147,7 +148,7 @@ class WatchdogService:
             # за доступность порта, а работоспособность выхода определяется отдельно.
             bad = not (connected and egress_ok) or ping_ms > settings["ping_threshold_ms"]
             session.add(NodeSample(node_id=node.id,ts=now,healthy=not bad,ping_ms=ping_ms,
-                reason='port' if not connected else 'egress' if not egress_ok else 'latency' if bad else 'ok'))
+                reason='port' if not connected else 'egress' if not egress_ok else 'latency' if bad else 'vpn_ok' if probe is not None else 'ok'))
             if bad:
                 self.consecutive_failures[node.id] = self.consecutive_failures.get(node.id, 0) + 1
                 self.consecutive_successes[node.id] = 0

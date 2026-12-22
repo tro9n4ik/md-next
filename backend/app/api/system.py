@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.database import get_db
 from app.models.traffic import TrafficSample
-from app.services.traffic_history import traffic_summary
+from app.services.traffic_history import traffic_summary, traffic_series
 from app.api.auth import require_admin
 from app.services.net_utils import get_primary_interface
 from app.models.setting import Setting
@@ -109,6 +109,13 @@ async def get_system_stats():
     loop = asyncio.get_running_loop()
     stats = await loop.run_in_executor(None, _get_psutil_stats)
     return stats
+
+@router.get("/traffic/history", dependencies=[Depends(require_admin)])
+async def get_traffic_history(db: AsyncSession = Depends(get_db),
+                              tz: str = Query(default='UTC', min_length=1, max_length=128),
+                              period: str = Query(default='day', pattern='^(day|week|month)$')):
+    return await traffic_series(db, tz, period)
+
 
 @router.get("/traffic", dependencies=[Depends(require_admin)])
 async def get_system_traffic(db: AsyncSession = Depends(get_db), tz: str = Query(default='UTC',min_length=1,max_length=128)):

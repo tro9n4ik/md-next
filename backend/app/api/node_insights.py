@@ -8,7 +8,7 @@ from app.api.auth import require_admin
 from app.db.database import get_db
 from app.models.event import Event
 from app.models.node import Node
-from app.models.operations import NodeMetric
+from app.models.operations import NodeMetric, NodeSample
 from app.services.cluster import get_failover_settings
 from app.services.crypto import encrypt_secret
 from app.services.node_policy import Policy
@@ -48,8 +48,10 @@ async def overview(db=Depends(get_db)):
                                     reason=meta.get('reason','manual')))
     geo = await asyncio.to_thread(lambda: {n.id:location(n.host) for n in nodes})
     return dict(policy=policy,mode=(await get_failover_settings(db))['mode'],changes=changes[:30],
-                nodes=[dict(id=n.id,name=n.name,geo=geo[n.id],country=n.country_code,
-                            warp=await read(db,f'runtime.warp.{n.id}')) for n in nodes],
+                nodes=[dict(id=n.id,name=n.name,
+                            probe=await db.scalar(select(NodeSample.reason).where(NodeSample.node_id == n.id)
+                                                  .order_by(NodeSample.ts.desc()).limit(1)) if n.is_enabled else None,geo=geo[n.id],country=n.country_code,
+                            warp=await read(db,f'runtime.warp.{n.id}') if n.id in policy.warp_ids else (await read(db,f'runtime.recovery.{n.id}') if policy.recover_warp and n.is_active else None)) for n in nodes],
                 backup=dict(enabled=cfg.get('enabled',False),hour=cfg.get('hour',3),
                             keep=cfg.get('keep',7),last=await read(db,'backup.last')))
 

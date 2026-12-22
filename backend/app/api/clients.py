@@ -400,7 +400,12 @@ async def read_client_profiles(client_id: int, db: AsyncSession = Depends(get_db
     client = await db.get(Client, client_id)
     if client is None or (current_user.role != "admin" and not current_user.view_all_clients and client.created_by_id != current_user.id):
         raise HTTPException(status_code=404, detail="Клиент не найден")
-    return await get_client_profiles(client_id, db)
+    data = await get_client_profiles(client_id, db)
+    if current_user.role == 'admin':
+        from app.services.client_devices import recent_devices
+        data['devices'] = await recent_devices(db, client)
+        data['last_seen_at'] = utc(client.last_seen_at).isoformat() if client.last_seen_at else None
+    return data
 
 
 async def get_client_profiles(client_id: int, db: AsyncSession = Depends(get_db)):
@@ -668,6 +673,9 @@ async def get_subscription(token: str, request: Request, format: Literal["raw", 
                         "Content-Security-Policy": SUBSCRIPTION_CSP,
                         "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer",
                         "X-Content-Type-Options": "nosniff"})
+    if links and subscription_client.family != 'unknown':
+        from app.services.client_devices import remember_device
+        await remember_device(db, client, subscription_client.family, request.headers.get('user-agent', ''), ip)
     return Response(content=content, media_type="text/plain", headers={
         "Cache-Control": "no-store", "Vary": "Accept, User-Agent, Sec-Fetch-Mode",
         "profile-title": "base64:" + base64.b64encode(settings.get("subscription.name", "MD-NEXT").encode("utf-8")).decode("ascii"),
@@ -747,6 +755,9 @@ async def delete_client(client_id: int, db: AsyncSession = Depends(get_db), curr
     await db.execute(delete(Setting).where(Setting.key.in_([f"client.cdn.{client_id}", f"client.adblock.{client_id}", setting_key(client_id)])))
     from app.models.operations import TelegramLink
     await db.execute(delete(TelegramLink).where(TelegramLink.client_id == client_id))
+    devices = await db.get(Setting, f'ops.runtime.devices.{client.id}')
+    if devices:
+        await db.delete(devices)
     await db.delete(client)
     await db.flush()
     try:

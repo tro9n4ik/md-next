@@ -18,7 +18,8 @@ import { formatBytes } from '../utils/ru';
 
 type AccessProfile = { id: number; kind: string; label: string; is_enabled: boolean; data: string; key_available: boolean };
 type AccessOption = { kind: string; label: string; is_enabled: boolean; available: boolean };
-type AccessData = { client: ClientLimits & { id: number; name: string; is_active: boolean }; profiles: AccessProfile[]; access: AccessOption[]; adblock_enabled: boolean; subscription_url: string };
+type Device = { app:string; system:string; at:number; country?:string; city?:string; provider?:string; asn?:number };
+type AccessData = { devices?: Device[]; last_seen_at?: string; client: ClientLimits & { id: number; name: string; is_active: boolean }; profiles: AccessProfile[]; access: AccessOption[]; adblock_enabled: boolean; subscription_url: string };
 
 const ProfileAccessEditor: React.FC<{ data: AccessData; refresh: () => Promise<void> }> = ({ data, refresh }) => {
   const [selected, setSelected] = React.useState<Record<string, boolean>>(Object.fromEntries(data.access.map(item => [item.kind, item.is_enabled])));
@@ -168,6 +169,16 @@ const ClientAccessPage: React.FC = () => {
       </div>
       {isAdmin && <ClientQuickActions client={data.client} refresh={refresh} variant="primary" />}
     </section>
+    {isAdmin && <section className="ui-card ui-panel space-y-3">
+      <h2 className="font-semibold">Устройства и активность</h2>
+      <p className="text-sm">Последняя активность VPN · {data.last_seen_at ? new Date(data.last_seen_at).toLocaleString('ru') : 'Нет данных'}</p>
+      <p className="text-xs text-[var(--muted)]">Обновления подписки за 30 дней. Одинаковые приложения на одной платформе объединены. Город и оператор сети указаны приблизительно по адресу обновления · <a href="https://db-ip.com/" target="_blank" rel="noreferrer">DB-IP</a></p>
+      {data.devices?.length ? data.devices.map(d => <div key={d.app + d.system} className="grid gap-1 border-t border-[var(--line)] pt-3 text-sm sm:grid-cols-3">
+        <strong>{[d.app, d.system].filter(Boolean).join(' · ')}</strong>
+        <span>{[d.city, d.country, d.provider, d.asn && 'AS'+d.asn].filter(Boolean).join(' · ') || 'Нет геоданных'}</span>
+        <span>{new Date(d.at*1000).toLocaleString('ru')}</span>
+      </div>) : <p className="text-sm">Пока нет обновлений от распознанных приложений.</p>}
+    </section>}
     <nav className="access-navigation" aria-label="Разделы доступа">
       {([{id: 'connect', label: 'Подключение', icon: Link}, ...(isAdmin ? [{id: 'countries', label: 'Страны', icon: Globe}, {id: 'manage', label: 'Управление', icon: SlidersHorizontal}] : [])] as const).map(item => <button key={item.id} id={`access-nav-${item.id}`} aria-controls={`access-view-${item.id}`} aria-pressed={activeView === item.id} onClick={() => setActiveView(item.id as typeof activeView)}><item.icon size={17} aria-hidden="true" />{item.label}</button>)}
     </nav>

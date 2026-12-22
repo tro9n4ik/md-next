@@ -23,6 +23,7 @@ class Window(BaseModel):
 
 class Policy(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    recover_warp: bool = False
     preflight: bool = False
     smart: bool = False
     warp_ids: list[int] = Field(default_factory=list,max_length=100)

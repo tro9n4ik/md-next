@@ -6,9 +6,9 @@ import { request } from '../utils/operations';
 const base = '/api/v1/node-insights';
 const field = 'rounded-lg border border-neutral-200 bg-transparent px-3 py-2 text-sm';
 type Slot = {node_id:number; start:string; end:string};
-type Policy = {smart:boolean; preflight:boolean; warp_ids:number[]; capacity:Record<number,number>; schedule:Slot[]};
+type Policy = {recover_warp:boolean; smart:boolean; preflight:boolean; warp_ids:number[]; capacity:Record<number,number>; schedule:Slot[]};
 type Warp = {ok:boolean; ip?:string; country?:string; at:number};
-type NodeInfo = {id:number; name:string; country?:string; geo:{country?:string;city?:string;asn?:number;provider?:string}; warp?:Warp};
+type NodeInfo = {probe?:string; id:number; name:string; country?:string; geo:{country?:string;city?:string;asn?:number;provider?:string}; warp?:Warp};
 type Change = {at:string; previous:number|null; target:number|null; reason:string};
 type Plan = {enabled:boolean;hour:number;keep:number;last?:{at:number;ok:boolean}};
 type Overview = {nodes:NodeInfo[]; policy:Policy; changes:Change[]; mode:string; backup:Plan};
@@ -46,7 +46,8 @@ function Details({node}:{node:NodeInfo}) {
   const traffic=data.filter(x=>x.up!=null);
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><p>{[geo.country||node.country,geo.city,geo.provider,geo.asn && 'AS'+geo.asn].filter(Boolean).join(' · ')||'Нет данных GeoIP'}</p>
+      <div><p>{[geo.country||node.country,geo.city,geo.provider,geo.asn && 'AS'+geo.asn].filter(Boolean).join(' · ')||'Нет данных GeoIP'} · <a href="https://db-ip.com/" rel="noreferrer" target="_blank">DB-IP</a></p>
+        <p>{{vpn_ok:'VPN · выход в интернет подтверждён',port:'Порт недоступен',egress:'VPN · нет выхода в интернет',latency:'Высокая задержка',ok:'Проверен только порт'}[node.probe || ''] || 'Нет замеров VPN'}</p>
         <p className="text-xs text-neutral-500">WARP · {status(node.warp)} {node.warp && ' · '+formatTime(node.warp.at)}</p></div>
       <button type="button" className="ui-button ui-button-secondary" disabled={check.isPending} onClick={()=>check.mutate()}>
         <RefreshCw size={15}/>{check.isPending?'Проверяю…':'Диагностика узла'}</button>
@@ -89,6 +90,8 @@ function PolicyEditor({overview}:{overview:Overview}) {
         <label className="flex items-center gap-2"><input type="checkbox" checked={p.smart} onChange={e=>edit({smart:e.target.checked})}/>Выбирать узел по задержке, потерям и загрузке</label>
         <p className="text-xs text-neutral-500">Выбор по качеству и расписание требуют автоматического режима и включают проверку выхода. Ручной прямой выход сохраняется. Текущий режим — {overview.mode==='auto'?'автоматический':'ручной'}.</p>
         <h3 className="font-semibold">Каналы и WARP</h3>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={!!p.recover_warp} onChange={e=>edit({recover_warp:e.target.checked})}/>Восстанавливать WARP на активной ноде</label>
+        <p>После трёх сбоев подряд при рабочем VPN. Не чаще раза в 30 минут и до трёх раз за 6 часов вместе с проверками Gemini.</p>
         <p>Проверять выбранные ноды каждые три минуты. После двух одинаковых результатов об изменении статуса сообщит Telegram, если включены уведомления о сбоях нод.</p>
         {overview.nodes.map(n=><div key={n.id} className="flex flex-wrap items-center justify-between gap-2">
           <label><input type="checkbox" checked={p.warp_ids.includes(n.id)} onChange={e=>edit({warp_ids:e.target.checked?[...p.warp_ids,n.id]:p.warp_ids.filter(id=>id!==n.id)})}/> WARP · {n.name}</label>

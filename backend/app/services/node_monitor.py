@@ -42,6 +42,8 @@ def location(host):
         return result
     for kind in ('City', 'ASN'):
         path = Path(os.getenv('MDNEXT_GEOIP_DIR', '/usr/share/GeoIP')) / f'GeoLite2-{kind}.mmdb'
+        if not path.is_file():
+            path = path.with_name(f'dbip-{kind.lower()}-lite.mmdb')
         try:
             with maxminddb.open_database(str(path)) as reader:
                 row = reader.get(address) or {}
@@ -72,7 +74,7 @@ async def egress(db, node):
             async with httpx.AsyncClient(proxy=f'socks5://127.0.0.1:{port}', timeout=8,
                                          verify=probe_tls_context(), trust_env=False) as client:
                 response = await client.get(os.getenv('XRAY_PROBE_URL', DEFAULT_PROBE_URL))
-                return response.is_success, round((time.monotonic()-started)*1000)
+                return (response.status_code == 204 if str(response.url) == DEFAULT_PROBE_URL else response.is_success), round((time.monotonic()-started)*1000)
         try:
             return await test_node_proxy(node, 0, check, control=True, uplink_port=await get_uplink_port(db))
         except Exception:
@@ -195,6 +197,66 @@ async def repeat(fn, interval):
         await asyncio.sleep(interval)
 
 
+async def recover_active_warp():
+    from app.services.warp import _setup_lock
+    from app.services.events import log_event
+    from app.services.gemini_monitor import (
+        _load_state, _save_state, MAX_ROTATIONS, ROTATE_WINDOW, ROTATE_COOLDOWN,
+    )
+    async with AsyncSessionLocal() as db:
+        if not (await read(db, 'policy', {})).get('recover_warp'):
+            return
+        usage = await db.get(Setting, 'warp.usage')
+        if not usage or usage.value == 'off':
+            return
+        target = await WarpService.target(db)
+        node_id = target['node_id']
+        node = await db.get(Node, node_id) if node_id else None
+        if not node or not node.is_enabled or node.status != 'healthy':
+            return
+        key = f'runtime.recovery.{node_id}'
+        previous = await read(db, key, {})
+        result = await warp_check(db, node)
+        now = int(time.time())
+        recent = 0 < now - previous.get('at', 0) < 480 and previous.get('port') == target['port']
+        failures = 0 if result['ok'] else min(3, 1 + (previous.get('failures', 0) if recent else 0))
+        await write(db, key, dict(at=now, port=target['port'], failures=failures, **result))
+        await db.commit()
+        if failures < 3 or _setup_lock.locked():
+            return
+        async with _setup_lock:
+            db.expire_all()
+            node = await db.get(Node, node_id)
+            if not node or not node.is_enabled or not (await egress(db, node))[0]:
+                return
+            if (await warp_check(db, node))['ok']:
+                return
+            await db.rollback()
+            usage = await db.get(Setting, 'warp.usage')
+            node = await db.get(Node, node_id)
+            if (not node or not node.is_enabled or node.status != 'healthy'
+                    or not usage or usage.value == 'off' or target != await WarpService.target(db)
+                    or not (await read(db, 'policy', {})).get('recover_warp')):
+                return
+            state = await _load_state(db, node_id)
+            now = time.time()
+            attempts = [t for t in state.get('rotation_attempts', []) if t > now - ROTATE_WINDOW]
+            if len(attempts) >= MAX_ROTATIONS or (attempts and now - max(attempts) < ROTATE_COOLDOWN):
+                return
+            state['rotation_attempts'] = attempts + [now]
+            await _save_state(db, node_id, state)
+            try:
+                await WarpService.control_node(node, 'rotate', target['port'] == 40000, db=db)
+                result = await warp_check(db, node)
+            except Exception:
+                result = {'ok': False}
+            await write(db, key, dict(at=int(time.time()), port=target['port'], failures=0, **result))
+            await db.commit()
+            log_event('info' if result['ok'] else 'warning', 'warp',
+                      'WARP восстановлен' if result['ok'] else 'Не удалось подтвердить восстановление WARP',
+                      {'node_id': node_id, 'automatic': True})
+
+
 async def warp_cycle():
     async with AsyncSessionLocal() as db:
         ids = (await read(db,'policy',{})).get('warp_ids',[])
@@ -204,4 +266,4 @@ async def warp_cycle():
 
 async def monitoring_loop():
     from app.services.scheduled_backup import backup_cycle
-    await asyncio.gather(repeat(collect,60),repeat(warp_cycle,180),repeat(backup_cycle,60))
+    await asyncio.gather(repeat(collect,60),repeat(warp_cycle,180),repeat(recover_active_warp,180),repeat(backup_cycle,60))
