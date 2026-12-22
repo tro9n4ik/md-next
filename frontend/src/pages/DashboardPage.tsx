@@ -42,6 +42,7 @@ export default function DashboardPage() {
   const queryClient = useQueryClient();
   const stats = useQuery({ queryKey: ['systemStats'], queryFn: () => get<Stats>('/api/v1/system/stats'), refetchInterval: 5000 });
   const traffic = useQuery({ queryKey: trafficKey, queryFn: () => get<TrafficSummary>(trafficUrl), refetchInterval: 30000 });
+  const daily = traffic.data?.clients;
   const clients = useQuery({ queryKey: ['clients'], queryFn: () => get<Client[]>('/api/v1/clients'), refetchInterval: 15000 });
   const nodes = useQuery({ queryKey: ['nodes'], ...panelPolling<Node[]>('/api/v1/nodes') });
   const route = useQuery({ queryKey: ['clusterRoute'], ...panelPolling<Route>('/api/v1/cluster/route') });
@@ -62,10 +63,16 @@ export default function DashboardPage() {
   return <div className="page-layout dashboard-page">
     <header className="dashboard-heading"><div><div className="dashboard-eyebrow">ВАША ИНФРАСТРУКТУРА ПОД КОНТРОЛЕМ</div><h1>Обзор системы</h1><p>Контроль подключений и состояния инфраструктуры</p></div><div className="page-actions"><button className="ui-button ui-button-secondary" disabled={refreshing} onClick={() => { void Promise.all([...queries.map(query => query.refetch()), queryClient.refetchQueries({ queryKey: ['systemHealth'] }), queryClient.refetchQueries({ queryKey: ['events'] })]); }}><RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />Обновить</button><Link to="/clients?create=1" className="ui-button ui-button-primary"><Plus size={18} />Добавить клиента</Link></div></header>
     {expiring > 0 && <Link to="/clients" className="dashboard-notice"><CircleAlert size={19} /><span>Подписки истекают в ближайшие 3 дня: <b>{expiring}</b></span><span className="notice-action">Открыть клиентов <ArrowRight size={16} /></span></Link>}
-    <div className="dashboard-metrics traffic-separated">
+    <div className="dashboard-metrics">
       <Link to="/clients" className="overview-metric"><span className="metric-icon"><Users size={21} /></span><div><h2>Клиенты</h2><strong>{clients.data ? clients.data.length : '—'}</strong><p><i className="status-dot" />{clients.data ? `${clients.data.filter(client => client.connection_status === 'online').length} онлайн` : clients.isError ? 'Данные недоступны' : 'Загрузка…'}</p></div></Link>
-      <section className="overview-metric"><span className="metric-icon"><ArrowDownUp size={21} /></span><div><h2>Трафик клиентов</h2><strong>{traffic.data?.clients.history_since ? formatBytes(traffic.data.clients.last_30_days.total) : '—'}</strong><p>{traffic.data?.clients.history_since ? (traffic.data.clients.partial_30_days ? `С ${new Date(traffic.data.clients.history_since).toLocaleString('ru', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}` : 'За последние 30 дней') : 'Начинаем учёт по датам'}</p><p>{traffic.data ? `Накоплено по подпискам: ${formatBytes(traffic.data.clients.recorded_total)}` : 'Загрузка…'}</p></div></section>
-      <section className="overview-metric"><span className="metric-icon"><Server size={21} /></span><div><h2>Трафик сервера</h2><strong>{traffic.data ? formatBytes(traffic.data.last_30_days.total) : '—'}</strong><p>За 30 дней · приём + передача</p><p>{traffic.data ? `Сегодня: ${formatBytes(traffic.data.today.total)}` : traffic.isError ? 'Данные недоступны' : 'Загрузка…'}</p></div></section>
+      <section className="overview-metric"><span className="metric-icon"><ArrowDownUp size={21} /></span>
+        <div><h2>Трафик за сегодня</h2>
+          <strong>{daily?.history_since ? formatBytes(daily.today.total) : '—'}</strong>
+          <p>{daily?.history_since
+            ? daily.partial_today ? `С ${new Date(daily.history_since).toLocaleTimeString('ru')}` : 'С полуночи по местному времени'
+            : traffic.isError ? 'Данные недоступны' : daily ? 'Ждём первый замер' : 'Загрузка…'}</p>
+        </div>
+      </section>
       <Link to="/nodes" className="overview-metric"><span className="metric-icon"><Server size={21} /></span><div><h2>Узлы</h2><strong>{nodes.data ? <>{available}<span className="metric-divider"> / {nodes.data.length}</span></> : '—'}</strong><p>{nodesNotice || (nodes.data ? nodes.data.length === 0 ? 'Узлы ещё не добавлены' : available === nodes.data.length ? 'Все доступны' : 'Требуют внимания' : 'Загрузка…')}</p></div></Link>
       <section className="overview-metric"><span className="metric-icon"><Cpu size={21} /></span><div><h2>Нагрузка CPU</h2><strong>{stats.data ? `${formatNumber(stats.data.cpu_percent, 1)}%` : '—'}</strong><p>{stats.data ? `Память ${formatBytes(stats.data.memory.used)} / ${formatBytes(stats.data.memory.total)}` : stats.isError ? 'Данные недоступны' : 'Загрузка…'}</p></div></section>
     </div>

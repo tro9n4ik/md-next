@@ -561,3 +561,24 @@ test('Расписание копий показывает результат п
   assert.match(html, /type="password"[^>]+value=""/);
   query.clear();
 });
+
+test('На главной только трафик за местные сутки', () => {
+  const query = fixture();
+  const { trafficKey } = require('../src/utils/traffic.ts');
+  query.setQueryData(trafficKey, { clients: { today: { total: 3 * 1024 ** 3 }, history_since: '2026-01-01T00:00:00Z',
+    partial_today: false, last_30_days: { total: 99 * 1024 ** 3 }, recorded_total: 2.5 * 1024 ** 4 } });
+  const html = render(DashboardPage, admin, query);
+  assert.match(html, /Трафик за сегодня.*3 ГБ/);
+  assert.doesNotMatch(html, /99 ГБ|2,5 ТБ|Трафик сервера/);
+  query.clear();
+});
+
+test('Журнал объясняет результат проверки, JSON свёрнут', () => {
+  const query = fixture();
+  query.setQueryData(['event-log', '', 0], [{ id: 8, ts: '2026-12-21T12:00:00', level: 'warning',
+    category: 'warp', message: 'Проверка региона Gemini', meta: { node_id: 9, status: 'google_region_ru', automatic: true } }]);
+  const html = render(require('../src/pages/EventsPage.tsx').default, admin, query);
+  assert.match(html, /Узел №9 · Google определяет регион как Россию · Автоматически/);
+  assert.match(html, /<details class="mt-2 text-xs"><summary.*Технические данные.*<pre/);
+  query.clear();
+});
