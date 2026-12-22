@@ -188,6 +188,7 @@ def label(path):
 def needs_confirmation(key):
     operation = OPERATIONS[key]
     return operation.method == "DELETE" or key in {
+        "warp_rotate", "warp_usage", "warp_ipv4", "user_edit", "user_new",
         "profile_regenerate", "client_sub", "restore", "migration_start", "update_install",
         "active_node", "node_toggle", "failover", "protocols_edit", "dns_edit", "rules_apply",
         "warp_disconnect", "warp_setup", "warp_register", "warp_mode", "warp_target", "uplink",

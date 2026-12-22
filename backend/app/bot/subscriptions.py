@@ -263,18 +263,40 @@ async def detail(message, client_id, *, edit=True):
         if not client:
             await listing(message)
             return
+        from app.services.client_devices import last_network, recent_devices
+        from .dashboard import zone, offset
+        from zoneinfo import ZoneInfo
+        from app.services.client_limits import utc
         limits = limit_info(client)
+        network = await last_network(session, client)
+        devices = await recent_devices(session, client)
+        tz = await zone(session)
+        def stamp(value):
+            return value.astimezone(ZoneInfo(tz)).strftime('%d.%m %H:%M')
+        seen = stamp(utc(client.last_seen_at)) if client.last_seen_at else 'нет данных'
+        extra = [f'🕓 Последняя активность · {seen} ({offset(tz)})']
+        if network:
+            geo = ' · '.join(str(network[k])[:60] for k in ('city','provider') if network.get(k))
+            if geo:
+                at = stamp(datetime.fromtimestamp(network['at'], timezone.utc))
+                extra.append(f'🌐 Сеть VPN · {escape(geo)} · {at}')
+        if devices:
+            names = [' · '.join(filter(None, (d['app'], d['system']))) for d in devices[:3]]
+            extra.append('📱 Приложения подписки · ' + escape(', '.join(names)))
         status = {None: "🟢 Доступна", "disabled": "⏸ Приостановлена", "expired": "⌛ Срок истёк", "monthly_quota": "📦 Лимит исчерпан"}[limits['blocked_reason']]
         text = (f"<b>{escape(client.name)}</b>\n\n{status}\n"
                 f"📅 До: <b>{date_label(limits['expires_at'])}</b>\n"
                 f"📦 За месяц: <b>{limits['monthly_traffic_used'] / 1024 ** 3:.2f} ГБ / {traffic_label(limits['monthly_traffic_limit'])}</b>\n"
                 + (f"🛡 Обход БС: {limits['cdn_monthly_traffic_used'] / 1024 ** 3:.2f} ГБ / {traffic_label(limits['cdn_monthly_traffic_limit'])}"
                    if limits['cdn_monthly_traffic_used'] or limits['cdn_monthly_traffic_limit'] else ''))
+    text += '\n' + '\n'.join(extra)
     return await show_screen(message, text, keyboard(
         [("📲 Выдать подключение", f"sub:link:{client_id}"), ("📅 Продлить", f"ops:extend:{client_id}")],
         [("✏️ Срок и лимиты", f"ops:conditions:{client_id}"), ("🔐 Профили", f"ops:profiles:{client_id}")],
         [("⏸ Приостановить подписку" if client.is_active else "▶️ Включить подписку", f"ops:toggle:{client_id}")],
-        [("⋯ Дополнительно", f"ops:more:{client_id}")],
+        [("🌐 Выход", f"ops:exit:{client_id}"), ("Страны", f"ops:routes:{client_id}"),
+         ("Группа", f"ops:group:{client_id}")],
+        [("⋯ Ещё", f"ops:more:{client_id}"), ("↻ Обновить", f"ops:detail:{client_id}")],
         [("← Подписки", "ops:list:0"), ("🏠 Меню", "md:home")]), edit=edit)
 
 
