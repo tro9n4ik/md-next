@@ -157,8 +157,12 @@ func (m *Manager) start(c Local) {
 				m.status.Pending = append([]Resource(nil), s.Pending...)
 			}
 		}
-		if err := runObserved(ctx, c, report, observe); err != nil {
-			report("offline", "Не удалось запустить туннель. Загрузите исправленный конфиг", 0)
+		if err := runObserved(ctx, c, m.directory, report, observe); err != nil {
+			if errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist) {
+				report("offline", "Проверьте доступ к временной папке и каталогу настроек агента", 0)
+			} else {
+				report("offline", "Не удалось запустить туннель. Проверьте настройки агента", 0)
+			}
 		}
 	}()
 }

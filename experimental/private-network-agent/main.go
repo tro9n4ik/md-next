@@ -88,10 +88,18 @@ func fetch(ctx context.Context, h *http.Client, c Local) result {
 	}
 	return result{snapshot: s, err: err}
 }
-func run(ctx context.Context, c Local) error {
-	return runObserved(ctx, c, func(string, string, int) {})
+func tunnelDirectory(stateDir string) (string, error) {
+	dir, err := os.MkdirTemp("", "md-next-private-")
+	if err != nil && stateDir != "" {
+		return os.MkdirTemp(stateDir, "md-next-private-")
+	}
+	return dir, err
 }
-func runObserved(ctx context.Context, c Local, report func(string, string, int), observe ...func(Snapshot)) error {
+
+func run(ctx context.Context, c Local) error {
+	return runObserved(ctx, c, "", func(string, string, int) {})
+}
+func runObserved(ctx context.Context, c Local, stateDir string, report func(string, string, int), observe ...func(Snapshot)) error {
 	if err := c.validate(); err != nil {
 		return err
 	}
@@ -100,7 +108,7 @@ func runObserved(ctx context.Context, c Local, report func(string, string, int),
 		return err
 	}
 	defer h.CloseIdleConnections()
-	directory, err := os.MkdirTemp("", "md-next-private-")
+	directory, err := tunnelDirectory(stateDir)
 	if err != nil {
 		return err
 	}

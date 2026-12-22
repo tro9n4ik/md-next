@@ -1,4 +1,5 @@
 import logging
+import httpx
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -20,7 +21,7 @@ router = APIRouter(prefix="/api/v1/warp", tags=["Cloudflare WARP / Gemini"], dep
 
 class GeminiRequest(BaseModel):
     prompt: str
-    api_key: str | None = None
+    api_key: str = Field(min_length=1, max_length=512)
 
 
 class WarpModeRequest(BaseModel):
@@ -404,15 +405,36 @@ async def remove_warp_preset(request: WarpPresetRequest, db: AsyncSession = Depe
 
 @router.post("/gemini/generate", status_code=status.HTTP_200_OK)
 async def proxy_gemini_request(req: GeminiRequest, db: AsyncSession = Depends(get_db)):
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent"
-    if req.api_key:
-        url += f"?key={req.api_key}"
-    payload = {"contents": [{"parts": [{"text": req.prompt}]}]}
+    from app.models.node import Node
+    from app.services.node_uplink import get_uplink_port
+    from app.services.warp_node import test_node_proxy
+
+    if not req.api_key or not req.api_key.strip():
+        raise HTTPException(422, "Укажите ключ API Gemini")
+    target = await WarpService.target(db)
+    if not target["node_id"]:
+        raise HTTPException(409, "Выберите активную ноду для Gemini")
+    node = await db.get(Node, target["node_id"])
+    if not node or not node.is_enabled:
+        raise HTTPException(409, "Нода Gemini отключена")
+
+    async def generate(port, *, timeout):
+        async with httpx.AsyncClient(proxy=f"socks5://127.0.0.1:{port}", trust_env=False,
+                                     timeout=httpx.Timeout(60, connect=timeout)) as client:
+            response = await client.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
+                headers={"x-goog-api-key": req.api_key.strip()},
+                json={"contents": [{"parts": [{"text": req.prompt}]}]},
+            )
+            if response.status_code in (400, 401, 403, 429):
+                raise HTTPException(response.status_code, "Gemini отклонил запрос. Проверьте ключ, доступ и квоту.")
+            response.raise_for_status()
+            return response.json()
+
     try:
-        await _require_local(db)
-        res = await WarpService.fetch_via_warp(url, method="POST", json_data=payload, port=await WarpService.get_port(db))
-        res.raise_for_status()
-        return res.json()
+        return await test_node_proxy(node, target["port"], generate, uplink_port=await get_uplink_port(db))
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.warning("Ошибка запроса Gemini через WARP (%s)", type(exc).__name__)
-        raise HTTPException(status_code=502, detail="Ошибка обращения к Gemini через WARP") from exc
+        raise HTTPException(502, "Ошибка обращения к Gemini через WARP") from None
