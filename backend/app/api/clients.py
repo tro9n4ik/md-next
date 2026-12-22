@@ -214,6 +214,10 @@ async def get_clients(
     if is_admin and clients:
         for row in result:
             row['network'] = networks.get(row['id'])
+        from app.services.client_devices import device_systems
+        systems = await device_systems(db, clients)
+        for row in result:
+            row['device_system'] = systems.get(row['id'])
     if sort == "online":
         activity_order = {"online": 0 if order == "desc" else 1,
                           "offline": 1 if order == "desc" else 0, "unknown": 2}

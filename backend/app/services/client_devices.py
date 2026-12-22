@@ -80,6 +80,26 @@ def identity(client):
     return hashlib.sha256((client.sub_token or '').encode()).hexdigest()
 
 
+async def device_systems(db, clients):
+    from app.models.setting import Setting
+
+    keys = {f'ops.runtime.devices.{c.id}': c for c in clients}
+    rows = await db.scalars(select(Setting).where(Setting.key.like('ops.runtime.devices.%')))
+    cutoff = time.time() - 30 * 86400
+    result = {}
+    for row in rows:
+        client = keys.get(row.key)
+        if client is None:
+            continue
+        data = json.loads(row.value)
+        if data.get('identity') != identity(client):
+            continue
+        latest = max(data.get('items', []), key=lambda item: item['at'], default=None)
+        if latest and latest['at'] > cutoff:
+            result[client.id] = latest.get('system')
+    return result
+
+
 async def recent_devices(db, client):
     state = await read(db, f'runtime.devices.{client.id}', {})
     if state.get('identity') != identity(client):
