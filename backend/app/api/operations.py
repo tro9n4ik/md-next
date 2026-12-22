@@ -26,6 +26,8 @@ from app.services.crypto import decrypt_node_secret
 router = APIRouter(prefix='/api/v1/operations', tags=['Обслуживание'], dependencies=[Depends(get_current_user)])
 restore_lock = asyncio.Lock()
 previews = {}
+PREVIEW_TTL = 300
+preparing = 0
 
 
 @asynccontextmanager
@@ -151,10 +153,17 @@ async def backup_list():
     return await asyncio.to_thread(backups.list_backups)
 
 
+async def _create_backup(password):
+    try:
+        return await asyncio.to_thread(backups.create_backup,password)
+    except backups.BackupTooLarge as exc:
+        raise HTTPException(422,str(exc)) from None
+
+
 @router.post('/backups')
 async def backup_create(request:PasswordRequest):
     async with restore_lock:
-        result=await asyncio.to_thread(backups.create_backup,request.password)
+        result=await _create_backup(request.password)
     log_event('info','backup','Создана зашифрованная резервная копия')
     return result
 
@@ -171,14 +180,21 @@ class PreviewRequest(PasswordRequest):
 
 @router.post('/restore/preview')
 async def restore_preview(request:PreviewRequest, db=Depends(get_db),user=Depends(get_current_user)):
+    global preparing
+    if len(previews)+preparing>=5:
+        raise HTTPException(429,'Слишком много подготовленных восстановлений')
+    preparing+=1
+    try:
+        return await _prepare_preview(request,db,user)
+    finally:
+        preparing-=1
+
+
+async def _prepare_preview(request,db,user):
     try:
         blob=base64.b64decode(request.data,validate=True)
         data=await asyncio.to_thread(backups.read_backup,blob,request.password)
     except ValueError as exc: raise HTTPException(422,str(exc)) from None
-    # Only retain a bounded number of short-lived previews, owned by the authenticated administrator.
-    for key,v in list(previews.items()):
-        if v['expires']<time.monotonic(): previews.pop(key,None)
-    if len(previews)>=5: raise HTTPException(429,'Слишком много подготовленных восстановлений')
     counts=[]
     current_data=await asyncio.to_thread(backups.export_data)
     for table,rows in data['tables'].items():
@@ -195,7 +211,8 @@ async def restore_preview(request:PreviewRequest, db=Depends(get_db),user=Depend
             'added':len(after.keys()-before.keys()),'removed':len(before.keys()-after.keys()),
             'changed':sum(before[k]!=after[k] for k in before.keys()&after.keys())})
     token=secrets.token_urlsafe(24)
-    previews[token]={'data':data,'owner':user.id,'expires':time.monotonic()+300}
+    previews[token]={'data':data,'owner':user.id,'expires':time.monotonic()+PREVIEW_TTL}
+    asyncio.get_running_loop().call_later(PREVIEW_TTL,previews.pop,token,None)
     return {'token':token,'created_at':data['created_at'],'tables':counts,
         'notice':'Будут заменены клиенты, профили, ноды, правила и настройки. Учётная запись администратора и история событий сохранятся. Копия применима только к этой установке.' + (' Агенты KedrLink потребуют повторного подключения по новым приглашениям.' if any(row.get('transport') == 'mdnt' for row in data['tables']['nodes']) else '')}
 
@@ -207,15 +224,22 @@ class RestoreRequest(PasswordRequest):
 
 @router.post('/restore')
 async def restore(request:RestoreRequest,db=Depends(get_db),user=Depends(get_current_user)):
-    preview=previews.get(request.token)
-    if not request.confirm or not preview or preview['expires']<time.monotonic() or preview['owner']!=user.id:
-        raise HTTPException(409,'Подтверждение устарело. Загрузите копию снова')
+    async with restore_lock:
+        preview=previews.get(request.token)
+        if preview and preview['expires']<=time.monotonic():
+            previews.pop(request.token,None)
+            preview=None
+        if not request.confirm or not preview or preview['owner']!=user.id:
+            raise HTTPException(409,'Подтверждение устарело. Загрузите копию снова')
+        previews.pop(request.token)
+        return await _apply_restore(request,db,preview)
+
+
+async def _apply_restore(request,db,preview):
     from app.api.clients import _sync_protocols
     from app.services.client_service import ClientService
-    async with restore_lock, pause_background():
-        preview=previews.pop(request.token,None)
-        if not preview: raise HTTPException(409,'Копия уже применена')
-        rollback=await asyncio.to_thread(backups.create_backup,request.password)
+    async with pause_background():
+        rollback=await _create_backup(request.password)
         from app.services.profiles import get_profile_settings
         from app.services.nginx import apply_xhttp_tls_path
         old_settings=await get_profile_settings(db)

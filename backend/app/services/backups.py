@@ -51,10 +51,16 @@ def export_data():
         source.close(); snapshot.close()
 
 
+class BackupTooLarge(ValueError):
+    pass
+
+
 def create_backup(password):
     data = export_data()
     salt = secrets.token_bytes(16)
     blob = MAGIC + salt + cipher(password,salt).encrypt(json.dumps(data,ensure_ascii=False).encode())
+    if len(blob)>MAX_BYTES:
+        raise BackupTooLarge("Зашифрованная копия превышает 20 МиБ. Используйте полный комплект переноса.")
     BACKUP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     name = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + secrets.token_hex(4) + '.mdbackup'
     path = BACKUP_DIR/name

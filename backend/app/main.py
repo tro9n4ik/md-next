@@ -47,6 +47,17 @@ def _get_version() -> str:
             pass
     return "2.2.0"
 
+async def check_local_warp():
+    if not find_command("warp-cli"):
+        from app.services.node_uplink import get_uplink_port
+        try:
+            async with AsyncSessionLocal() as session:
+                if await get_uplink_port(session):
+                    log_event("warning", "service", "Локальный WARP включён, но warp-cli не найден.", {"command": "warp-cli"})
+        except Exception:
+            logger.exception("Не удалось проверить настройки локального WARP")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     jwt_secret = os.getenv("JWT_SECRET_KEY")
@@ -67,7 +78,6 @@ async def lifespan(app: FastAPI):
         "nginx": "Nginx",
         "awg": "AmneziaWG (awg)",
         "awg-quick": "AmneziaWG (awg-quick)",
-        "warp-cli": "WARP (warp-cli)",
     }
     for command, name in required_commands.items():
         if find_command(command) is None:
@@ -91,6 +101,7 @@ async def lifespan(app: FastAPI):
                 logger.error("Не удалось применить профили AmneziaWG при запуске: %s", awg_message)
     except Exception:
         logger.exception("Не удалось синхронизировать профили клиентов при запуске")
+    await check_local_warp()
     # Проверкам узлов нужны отдельные входы, созданные при первичной синхронизации.
     watchdog.start()
     gemini_task = asyncio.create_task(gemini_monitor_loop())
