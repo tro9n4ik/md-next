@@ -116,8 +116,16 @@ async def draw(message, actor, title, text, rows):
 
 async def home(message, actor):
     cancel(actor, message.chat.id)
-    rows = [[(title, "section", (key, 0))] for key, title in SECTIONS.items()]
-    await draw(message, actor, "Управление панелью", "", rows)
+    sections = [('Клиенты', 'clients'), ('Узлы', 'nodes'), ('Протоколы', 'protocols'),
+                ('DNS', 'dns'), ('Маршруты', 'routing'), ('WARP', 'warp'), ('Обход БС', 'cdn'),
+                ('Настройки', 'settings'), ('Права доступа', 'users'), ('Безопасность', 'security'),
+                ('Копии', 'backups'), ('Переезд', 'migration'), ('Система', 'system')]
+    entries = [(name, 'section', (key, 0)) for name, key in sections]
+    entries.append(('Диагностика', 'direct', 'ops:diagnostics'))
+    rows = [entries[i:i+2] for i in range(0, len(entries), 2)]
+    rows.append([('🔍 Все действия', 'find', ('', 0)), ('События', 'direct', 'md:go:events')])
+    rows.append([('↗ Открыть раздел в браузере', 'direct', 'md:go:panel')])
+    await draw(message, actor, 'Управление панелью', 'Быстрый поиск · <code>/find DNS</code>', rows)
 
 
 def node_label(node):
@@ -142,7 +150,7 @@ async def nodes_list(message, actor, page=0):
         active = node['id'] == active_id
         enabled = node.get('is_enabled', True)
         status = 'пауза' if not enabled else ('активная' if node.get('status') == 'healthy' else 'активная · нет связи') if active else 'в сети' if node.get('status') == 'healthy' else 'нет связи'
-        rows.append([(node_label(node) + ' · ' + status, 'nodes_list', page)])
+        rows.append([(node_label(node) + ' · ' + status, 'inspect_node', (node['id'], page, False))])
         rows.append([
             ('● Активна' if active else 'Сделать активной', 'nodes_list' if active else 'node_action', page if active else ('active_node', node['id'], None, page)),
             ('Приостановить' if enabled else 'Включить', 'node_action', ('node_toggle', node['id'], not enabled, page)),
@@ -165,7 +173,7 @@ async def nodes_settings(message, actor, group):
     groups = {
         'route': ('Маршрут', ('route_check', 'failover', 'node_order')),
         'invites': ('Приглашения', ('invites', 'invite_revoke', 'invite_clean')),
-        'other': ('Настройки нод', ('node_hosting', 'history', 'node_control', 'node_command')),
+        'other': ('Настройки нод', ('node_hosting', 'history')),
     }
     if group == 'main':
         rows = [[('Маршрут', 'nodes_settings', 'route'), ('Приглашения', 'nodes_settings', 'invites')],
@@ -684,10 +692,16 @@ async def callback(event):
         draft = drafts.get((actor, message.chat.id))
         if action == "home":
             await home(message, actor)
+        elif action == 'find':
+            from .dashboard import find
+            await find(message, actor, *value)
         elif action == "section":
             await section(message, actor, *value)
         elif action == "start":
             await start(message, actor, value)
+        elif action == 'inspect_node':
+            from .dashboard import node_card
+            await node_card(message, actor, *value)
         elif action == 'nodes_list':
             cancel(actor, message.chat.id)
             await nodes_list(message, actor, value)

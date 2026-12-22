@@ -17,7 +17,7 @@ GROUPS = {
     'security_extra': ('Безопасность', ('password','totp_setup','totp_verify','totp_disable')),
     'placeholder_extra': ('Заглушка', ('placeholder_edit','placeholder_generate','placeholder_restore')),
 }
-COLLECTIONS = {'groups','users','rules','backups','templates','migration_packages','events','components','warp_presets'}
+COLLECTIONS = {'groups','users','rules','backups','templates','migration_packages','components','warp_presets'}
 
 
 def text(value, limit=110):
@@ -85,9 +85,12 @@ async def client_list(C,message,actor,clients,page=0,query=''):
     page=max(0,min(page,max(0,(len(clients)-1)//3)))
     rows=[]
     from app.services.client_limits import limit_info
+    from .admin_tools import filters
+    kind=filters.get(actor,{}).get('filter','all')
+    title={'recent':'Активны за 3 минуты','soon':'Истекают за 7 дней','paused':'На паузе','quota':'Лимит исчерпан'}.get(kind,'Клиенты')
     for client in clients[page*3:(page+1)*3]:
         enabled=limit_info(client)['access_allowed']
-        rows.append([(('🟢 ' if enabled else '⏸ ')+text(client.name,34),'direct',f'ops:detail:{client.id}')])
+        rows.append([(('🟢 ' if enabled else '⏸ ')+text(client.name,29)+f' · №{client.id}','direct',f'ops:detail:{client.id}')])
         rows.append([('Подключить','direct',f'sub:link:{client.id}'),('Срок','direct',f'ops:conditions:{client.id}'),
                      ('Профили','direct',f'ops:profiles:{client.id}')])
     nav=[]
@@ -96,7 +99,9 @@ async def client_list(C,message,actor,clients,page=0,query=''):
     if nav:rows.append(nav)
     rows += [[('＋ Создать','direct','sub:new'),('Поиск','direct','ops:search'),('Фильтр','direct','ops:filters')],
              [start('groups','Группы'),start('templates','Шаблоны'),group('clients_extra','Ещё')]]
-    await C.draw(message,actor,'Подписки',f'Найдено: {len(clients)}'+(' · '+escape(text(query,25)) if query else ''),rows)
+    if query or kind != 'all':
+        rows.append([('Сбросить фильтры','direct','ops:filter:all')])
+    await C.draw(message,actor,title,f'Найдено: {len(clients)}'+(' · '+escape(text(query,25)) if query else ''),rows)
 
 
 async def collection(C,message,actor,key,value,page):
@@ -127,7 +132,6 @@ async def collection(C,message,actor,key,value,page):
             actions=[bound('Скачать',download,{'name':item['name']},view=(key,page),go=True)]
             if key=='migration_packages':actions.append(bound('Удалить','migration_delete',{'name':item['name']},view=(key,page),context=name,go=True))
         elif key=='components':name=text(item.get('name'),32)+' · '+text(item.get('version') or '—',18)+' · '+status(item.get('status'))
-        elif key=='events':name=date(item.get('ts') or item.get('timestamp'))+' · '+text(item.get('message'),85)
         elif key=='templates':
             name+=' · '+VALUE_LABELS.get(item.get('period'),'')
             actions=[('Изменить','compact_template',item['id'])]
@@ -155,6 +159,36 @@ async def collection(C,message,actor,key,value,page):
 
 
 async def present(C,message,actor,key,value,page=0):
+    if key == 'events' and isinstance(value, list):
+        from .dashboard import zone, offset
+        from app.db.database import AsyncSessionLocal
+        from datetime import timezone
+        from zoneinfo import ZoneInfo
+        async with AsyncSessionLocal() as db:
+            tz = await zone(db)
+        page = max(0, min(page, (len(value)-1)//5))
+        lines = []
+        for event in value[page*5:page*5+5]:
+            icon = {'error':'🔴','warning':'🟠'}.get(event.get('level'),'🔹')
+            try:
+                dt = datetime.fromisoformat(str(event.get('ts')).replace('Z','+00:00'))
+                if not dt.tzinfo:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                at = dt.astimezone(ZoneInfo(tz)).strftime('%d.%m %H:%M')
+            except ValueError:
+                at = '—'
+            meta = event.get('meta') or {}
+            tags = [f'{label} №{meta[k]}' for k,label in [('node_id','Узел'),('client_id','Клиент')]
+                    if isinstance(meta,dict) and isinstance(meta.get(k),int)]
+            lines.append(f'{icon} {at}  ' + ' · '.join(tags) + '\n' + escape(text(event.get('message'),180)))
+        nav = []
+        if page:
+            nav.append(('← Новее','compact_page',(key,page-1)))
+        if len(value) > (page+1)*5:
+            nav.append(('Старее →','compact_page',(key,page+1)))
+        rows = ([nav] if nav else []) + [[refresh(key), ('Система','section',('system',0))]]
+        await C.draw(message,actor,'Журнал событий · '+offset(tz),'\n\n'.join(lines) or 'Пока пусто.',rows)
+        return True
     if key in COLLECTIONS:
         await collection(C,message,actor,key,value,page);return True
     if isinstance(value,bytes):return False

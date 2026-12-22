@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Index
+from sqlalchemy import BigInteger, Column, Integer, String, Boolean, DateTime, ForeignKey, Index
 from app.db.database import Base
 
 
@@ -20,3 +20,15 @@ class TelegramLink(Base):
     code_hash = Column(String(64), nullable=True, unique=True)
     expires_at = Column(DateTime(timezone=True), nullable=True)
 
+
+
+class NodeMetric(Base):
+    __tablename__ = 'node_metrics'
+    node_id = Column(Integer, primary_key=True)
+    minute = Column(Integer, primary_key=True, index=True)
+    up = Column(BigInteger, nullable=True)
+    down = Column(BigInteger, nullable=True)
+    seconds = Column(Integer, nullable=False)
+    loss_pct = Column(Integer, nullable=True)
+    load_pct = Column(Integer, nullable=True)
+    warp = Column(Boolean, nullable=True)

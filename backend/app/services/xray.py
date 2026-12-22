@@ -272,7 +272,7 @@ class XrayService:
                     "enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": True,
                 }
         config["api"] = {"tag": "api", "services": ["StatsService", "HandlerService"]}
-        config["policy"] = {"levels": {"0": {"statsUserUplink": True, "statsUserDownlink": True}}}
+        config["policy"] = {"system": {"statsOutboundUplink": True, "statsOutboundDownlink": True}, "levels": {"0": {"statsUserUplink": True, "statsUserDownlink": True, "statsUserOnline": True}}}
         config["inbounds"].append({
             "listen": "127.0.0.1", "port": 10085, "protocol": "dokodemo-door",
             "settings": {"address": "127.0.0.1"}, "tag": "api-in"

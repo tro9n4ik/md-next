@@ -37,3 +37,31 @@ async def traffic_summary(db,timezone='UTC',now=None):
                        'partial_today':since is None or since>midnight,'partial_30_days':since is None or since>start_30}
     result['timezone']=timezone;result['today_start']=midnight.isoformat();result['period_end']=now.isoformat()
     return result
+
+
+async def traffic_series(db, timezone, period, now=None):
+    """Границы календарных периодов считаем до перевода в UTC."""
+    try:
+        zone = ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise HTTPException(422, 'Неизвестный часовой пояс') from None
+    now = (now or dt.datetime.now(UTC)).astimezone(UTC)
+    day = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == 'month':
+        index = day.year * 12 + day.month - 1
+        starts = [day.replace(year=i // 12, month=i % 12 + 1, day=1) for i in range(index - 11, index + 1)]
+    elif period == 'week':
+        monday = day - dt.timedelta(days=day.weekday())
+        starts = [monday - dt.timedelta(weeks=i) for i in reversed(range(12))]
+    else:
+        starts = [day - dt.timedelta(days=i) for i in reversed(range(14))]
+    sample = ClientTrafficSample
+    points = []
+    end = now + dt.timedelta(microseconds=1)
+    for start in reversed(starts):
+        lower = start.astimezone(UTC)
+        total = await db.scalar(select(func.sum(sample.upload_bytes + sample.download_bytes))
+                                .where(sample.timestamp >= lower, sample.timestamp < end))
+        points.append(dict(date=start.date().isoformat(), total=total))
+        end = lower
+    return list(reversed(points))

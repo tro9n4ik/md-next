@@ -45,7 +45,7 @@ def export_data():
         for row in data["nodes"]:
             row["secret"] = portable_node_secret(row["secret"])
         # Binding/notification keys must not be revived after restoring an old snapshot.
-        data['settings'] = [r for r in data['settings'] if not r['key'].startswith(('notify.', 'telegram.invite.'))]
+        data['settings'] = [r for r in data['settings'] if not r['key'].startswith(('notify.', 'telegram.invite.', 'ops.runtime.', 'ops.backup.'))]
         return {'format':1,'revision':revision,'instance':instance_id(), 'created_at':datetime.now(timezone.utc).isoformat(), 'tables':data}
     finally:
         source.close(); snapshot.close()
@@ -87,6 +87,11 @@ def read_backup(blob,password):
     with sqlite3.connect('md_next.db') as db:
         revision = db.execute('SELECT version_num FROM alembic_version').fetchone()[0]
         source_revision = data.get('revision')
+        # В 0027 добавлена только статистика, состав экспортируемых таблиц прежний.
+        if revision == '0027_node_metrics':
+            revision = '0026_client_traffic_history'
+            if source_revision == '0027_node_metrics':
+                source_revision = revision
         old_node_secrets = source_revision in {'0019_client_exit_node', '0020_encrypt_node_secrets', '0021_bind_node_secrets'} and revision in ENCRYPTED_NODE_REVISIONS
         old_node_control = revision in {'0023_node_transport', '0024_node_reality_domain', '0025_node_hosting_url', '0026_client_traffic_history'} and source_revision in {'0019_client_exit_node', '0020_encrypt_node_secrets', '0021_bind_node_secrets', '0022_persist_host_identity'}
         old_node_domain = revision in {'0024_node_reality_domain', '0025_node_hosting_url', '0026_client_traffic_history'} and source_revision in {'0019_client_exit_node', '0020_encrypt_node_secrets', '0021_bind_node_secrets', '0022_persist_host_identity', '0023_node_transport'}
