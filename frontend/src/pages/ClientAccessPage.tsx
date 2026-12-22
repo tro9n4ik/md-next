@@ -19,7 +19,7 @@ import { formatBytes } from '../utils/ru';
 type AccessProfile = { id: number; kind: string; label: string; is_enabled: boolean; data: string; key_available: boolean };
 type AccessOption = { kind: string; label: string; is_enabled: boolean; available: boolean };
 type Device = { app:string; system:string; at:number; country?:string; city?:string; provider?:string; asn?:number };
-type AccessData = { devices?: Device[]; last_seen_at?: string; client: ClientLimits & { id: number; name: string; is_active: boolean }; profiles: AccessProfile[]; access: AccessOption[]; adblock_enabled: boolean; subscription_url: string };
+type AccessData = { network?: Omit<Device,'app'|'system'>; devices?: Device[]; last_seen_at?: string; client: ClientLimits & { id: number; name: string; is_active: boolean }; profiles: AccessProfile[]; access: AccessOption[]; adblock_enabled: boolean; subscription_url: string };
 
 const ProfileAccessEditor: React.FC<{ data: AccessData; refresh: () => Promise<void> }> = ({ data, refresh }) => {
   const [selected, setSelected] = React.useState<Record<string, boolean>>(Object.fromEntries(data.access.map(item => [item.kind, item.is_enabled])));
@@ -115,7 +115,7 @@ const ClientAccessPage: React.FC = () => {
       const response = await apiFetch(`/api/v1/clients/${clientId}/profiles`);
       if (!response.ok) throw new Error(await readError(response, 'Не удалось загрузить профили'));
       return response.json();
-    }, enabled: canIssue && Number.isFinite(clientId) && clientId > 0,
+    }, refetchInterval: isAdmin ? 60000 : false, enabled: canIssue && Number.isFinite(clientId) && clientId > 0,
   });
   const refresh = async () => {
     await Promise.all([
@@ -172,7 +172,13 @@ const ClientAccessPage: React.FC = () => {
     {isAdmin && <section className="ui-card ui-panel space-y-3">
       <h2 className="font-semibold">Устройства и активность</h2>
       <p className="text-sm">Последняя активность VPN · {data.last_seen_at ? new Date(data.last_seen_at).toLocaleString('ru') : 'Нет данных'}</p>
-      <p className="text-xs text-[var(--muted)]">Обновления подписки за 30 дней. Одинаковые приложения на одной платформе объединены. Город и оператор сети указаны приблизительно по адресу обновления · <a href="https://db-ip.com/" target="_blank" rel="noreferrer">DB-IP</a></p>
+      {data.network ? <div className="rounded-lg border border-[var(--line)] p-3 text-sm">
+        <strong>Последняя сеть VPN · Xray</strong>
+        <p>{[data.network.city, data.network.country, data.network.provider, data.network.asn && 'AS'+data.network.asn].filter(Boolean).join(' · ') || 'Нет данных о сети в базе GeoIP'}</p>
+        <time>{new Date(data.network.at*1000).toLocaleString('ru')}</time>
+      </div> : <p className="text-sm">Сеть появится после подключения через Xray с публичного адреса.</p>}
+      <h3 className="text-sm font-semibold">Обновления подписки за 30 дней</h3>
+      <p className="text-xs text-[var(--muted)]"> Одинаковые приложения на одной платформе объединены. Город и оператор сети указаны приблизительно по адресу обновления · <a href="https://db-ip.com/" target="_blank" rel="noreferrer">DB-IP</a></p>
       {data.devices?.length ? data.devices.map(d => <div key={d.app + d.system} className="grid gap-1 border-t border-[var(--line)] pt-3 text-sm sm:grid-cols-3">
         <strong>{[d.app, d.system].filter(Boolean).join(' · ')}</strong>
         <span>{[d.city, d.country, d.provider, d.asn && 'AS'+d.asn].filter(Boolean).join(' · ') || 'Нет геоданных'}</span>

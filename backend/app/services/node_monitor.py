@@ -266,4 +266,5 @@ async def warp_cycle():
 
 async def monitoring_loop():
     from app.services.scheduled_backup import backup_cycle
-    await asyncio.gather(repeat(collect,60),repeat(warp_cycle,180),repeat(recover_active_warp,180),repeat(backup_cycle,60))
+    from app.services.client_devices import collect_networks
+    await asyncio.gather(repeat(collect_networks,60),repeat(collect,60),repeat(warp_cycle,180),repeat(recover_active_warp,180),repeat(backup_cycle,60))

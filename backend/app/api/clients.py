@@ -198,6 +198,11 @@ async def get_clients(
         }
         for c in clients
     ]
+    if is_admin and clients:
+        from app.services.client_devices import network_summary
+        networks = await network_summary(db, clients)
+        for row in result:
+            row['network'] = networks.get(row['id'])
     if sort == "online":
         activity_order = {"online": 0 if order == "desc" else 1,
                           "offline": 1 if order == "desc" else 0, "unknown": 2}
@@ -402,7 +407,8 @@ async def read_client_profiles(client_id: int, db: AsyncSession = Depends(get_db
         raise HTTPException(status_code=404, detail="Клиент не найден")
     data = await get_client_profiles(client_id, db)
     if current_user.role == 'admin':
-        from app.services.client_devices import recent_devices
+        from app.services.client_devices import recent_devices, last_network
+        data["network"] = await last_network(db, client)
         data['devices'] = await recent_devices(db, client)
         data['last_seen_at'] = utc(client.last_seen_at).isoformat() if client.last_seen_at else None
     return data
@@ -755,6 +761,9 @@ async def delete_client(client_id: int, db: AsyncSession = Depends(get_db), curr
     await db.execute(delete(Setting).where(Setting.key.in_([f"client.cdn.{client_id}", f"client.adblock.{client_id}", setting_key(client_id)])))
     from app.models.operations import TelegramLink
     await db.execute(delete(TelegramLink).where(TelegramLink.client_id == client_id))
+    network = await db.get(Setting, f'ops.runtime.network.{client.id}')
+    if network:
+        await db.delete(network)
     devices = await db.get(Setting, f'ops.runtime.devices.{client.id}')
     if devices:
         await db.delete(devices)

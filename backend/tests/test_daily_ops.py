@@ -64,3 +64,14 @@ async def test_recover_only_with_working_exit_and_cooldown():
             with patch('app.services.node_monitor.time.time', return_value=start+180*i):
                 await monitor.recover_active_warp()
             assert rotate.await_count == int(i >= 3)
+
+
+def test_networks_use_latest_public_address_without_storing_it():
+    from app.services.client_devices import vpn_networks
+    data = {'users': [{'email': 'c7-a@md-next', 'ips': [
+        {'ip': '127.0.0.1', 'lastSeen': 999}, {'ip': '1.1.1.1', 'lastSeen': '991'}]},
+        {'email': 'c7-b-node9@md-next', 'ips': [{'ip': '8.8.8.8', 'lastSeen': 995}]},
+        {'email': 'c8-b@md-next', 'ips': [{'ip': '1.1.1.1', 'lastSeen': 1}]}]}
+    with patch('app.services.client_devices.location', return_value={'city':'Тест'}) as geo:
+        assert vpn_networks(data, 1000) == {7: {'at': 995, 'city': 'Тест'}}
+        geo.assert_called_once_with('8.8.8.8')
