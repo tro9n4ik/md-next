@@ -31,13 +31,6 @@
 .client-status-tabs .selected { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px #142b1410; }
 .client-search { display: flex; align-items: center; gap: 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); padding: 9px 11px; width: 270px; }
 .client-search input { outline: none; background: transparent; color: var(--ink); width: 100%; font-size: 12px; min-width: 0; }
-.client-table-scroll { overflow-x: auto; }
-.client-table { width: 100%; border-collapse: collapse; text-align: left; }
-.client-table th { background: var(--soft); color: var(--muted); padding: 13px 22px; font-size: 10px; font-weight: 500; letter-spacing: .03em; white-space: nowrap; border-block: 1px solid var(--line); }
-.client-table th button { cursor: pointer; }
-.client-table td { padding: 20px 22px; vertical-align: top; border-bottom: 1px solid var(--line); }
-.client-table tbody tr:last-child td { border-bottom: 0; }
-.client-table tbody tr:hover { background: color-mix(in srgb,var(--soft) 35%,transparent); }
 .client-identity { display: flex; align-items: center; gap: 11px; min-width: 150px; }
 .client-identity > div { min-width: 0; }
 .client-identity b { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
@@ -72,7 +65,7 @@
 .client-actions-heading { text-align: right; }
 .client-delete-action { color: var(--muted); }
 .client-delete-action:hover { color: #c64848; background: #ffeded; }
-.client-table .client-list-empty { text-align: center; padding: 60px 20px; font-size: 13px; color: var(--muted); }
+.client-cards .client-list-empty { text-align: center; padding: 60px 20px; font-size: 13px; color: var(--muted); }
 .client-list-empty > svg { display: block; margin: 0 auto 14px; color: #9caea3; }
 .client-list-empty b, .client-list-empty span { display: block; margin: 8px 0; }
 .client-list-empty b { font-weight: 500; color: var(--ink); }
@@ -101,7 +94,7 @@ html[data-theme=dark] .group-rose { --group-color: #e5a2b5; --group-bg: #442e38;
 html[data-theme=dark] .group-slate { --group-color: #b0bfb6; --group-bg: #2d3b34; }
 html[data-theme=dark] .clients-workspace :is(.ui-card,.ui-button-secondary) { background: var(--surface); border-color: var(--line); color: var(--ink); }
 html[data-theme=dark] .client-form-error { background: #442c28; color: #ffc0ac; }
-@media (max-width:1199px) { .client-groups { grid-template-columns: repeat(3,minmax(0,1fr)); } .client-table :is(th,td) { padding: 15px 16px; } }
+@media (max-width:1199px) { .client-groups { grid-template-columns: repeat(3,minmax(0,1fr)); }  }
 @media (max-width:767px) {
  .client-groups { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
  .client-group-card { padding: 15px 12px; }
@@ -110,12 +103,6 @@ html[data-theme=dark] .client-form-error { background: #442c28; color: #ffc0ac; 
  .client-toolbar { align-items: stretch; padding-inline: 16px; }
  .client-status-tabs { width: 100%; justify-content: space-between; }
  .client-search { width: 100%; }
- .client-table, .client-table tbody, .client-table tr, .client-table td { display: block; }
- .client-table thead { display: none; }
- .client-table tr { padding: 16px; border-top: 1px solid var(--line); }
- .client-table td { padding: 9px 0; border: 0; }
- .client-table td[data-label] { position: relative; padding-left: 112px; }
- .client-table td[data-label]::before { content: attr(data-label); position: absolute; left: 0; top: 13px; max-width: 100px; font-size: 10px; color: var(--muted); }
  .client-identity { min-width: 0; }
  .client-group-badge { margin: 9px 0 0 46px; max-width: calc(100% - 46px); }
  .client-row-actions { justify-content: flex-start; }

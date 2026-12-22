@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Route, Plus, Trash2, RefreshCw } from 'lucide-react';
+import { Search, Plus, Trash2, RefreshCw } from 'lucide-react';
 import { apiFetch } from '../utils/api';
-import { translateStatus } from '../utils/ru';
+const actions: Record<string, string> = { proxy: 'Через узел', direct: 'Напрямую', warp: 'WARP', block: 'Блокировать' };
+const field = 'w-full min-w-0 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 py-2.5 text-sm';
 
 interface RoutingRule {
   id: number;
@@ -21,7 +22,11 @@ export const RoutingRules: React.FC = () => {
   const [targetNodeId, setTargetNodeId] = useState<number | ''>('');
   const [description, setDescription] = useState('');
 
-  const { data: rules = [] } = useQuery<RoutingRule[]>({
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const { data: rules = [], isLoading, error, refetch } = useQuery<RoutingRule[]>({
     queryKey: ['routing_rules'],
     queryFn: async () => {
       const res = await apiFetch('/api/v1/routing/rules');
@@ -29,13 +34,13 @@ export const RoutingRules: React.FC = () => {
       return res.json();
     }
   });
-  const { data: nodes = [] } = useQuery<NodeOption[]>({
+  const { data: nodes = [], error: nodeError, refetch: reloadNodes } = useQuery<NodeOption[]>({
     queryKey: ['nodes'],
     queryFn: async () => { const res = await apiFetch('/api/v1/nodes'); if (!res.ok) throw new Error('Не удалось загрузить список узлов'); const data = await res.json(); return Array.isArray(data) ? data : (data.nodes || []); }
   });
 
   const createRuleMutation = useMutation({
-    mutationFn: async (payload: any) => {
+    mutationFn: async (payload: Omit<RoutingRule, 'id'>) => {
       const res = await apiFetch('/api/v1/routing/rules', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -49,6 +54,10 @@ export const RoutingRules: React.FC = () => {
       setDomainOrIp('');
       setDescription('');
       setTargetNodeId('');
+      setEditing(false);
+      setSearch('');
+      setFilter('');
+      setChanged(true);
     }
   });
 
@@ -57,7 +66,10 @@ export const RoutingRules: React.FC = () => {
       const res = await apiFetch(`/api/v1/routing/rules/${id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error('Не удалось удалить правило');
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['routing_rules'] })
+    onSuccess: () => {
+      setChanged(true);
+      return queryClient.invalidateQueries({ queryKey: ['routing_rules'] });
+    }
   });
 
   const applyRulesMutation = useMutation({
@@ -70,53 +82,55 @@ export const RoutingRules: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!domainOrIp) return;
+    if (!domainOrIp.trim() || busy) return;
+    applyRulesMutation.reset();
+    deleteRuleMutation.reset();
     createRuleMutation.mutate({
-      domain_or_ip: domainOrIp,
+      domain_or_ip: domainOrIp.trim(),
       action,
-      target_node_id: targetNodeId !== '' ? Number(targetNodeId) : null,
+      target_node_id: action === 'proxy' && targetNodeId !== '' ? Number(targetNodeId) : null,
       description,
       is_active: true
     });
   };
 
-  return (
-    <div className="ui-card ui-panel">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between mb-6">
-        <div className="flex items-center space-x-3">
-          <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl">
-            <Route className="w-5 h-5" />
-          </div>
-          <div>
-            <h3 className="ui-card-title">Правила маршрутизации</h3>
-            <p className="text-xs text-neutral-500">Управление проксированием и обходом блокировок через ноды</p>
-          </div>
-        </div>
 
-
+  const busy = createRuleMutation.isPending || deleteRuleMutation.isPending || applyRulesMutation.isPending;
+  const names = new Map(nodes.map(node => [node.id, node.name]));
+  const destination = (r: RoutingRule) => r.action === 'proxy' && r.target_node_id
+    ? names.get(r.target_node_id) || `Узел №${r.target_node_id}` : '';
+  const shown = rules.filter(r => (!filter || filter === r.action) &&
+    [r.domain_or_ip, r.description, destination(r)].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+  const failure = createRuleMutation.error || deleteRuleMutation.error || applyRulesMutation.error;
+  return <>
+    <section className="ui-card ui-panel space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="ui-card-title">Правила <span className="ml-1 text-sm text-neutral-500">{shown.length} из {rules.length}</span></h2>
+        <button className="ui-button ui-button-secondary" aria-expanded={editing} onClick={() => setEditing(!editing)}>
+          {!editing && <Plus size={16}/>}{editing ? 'Свернуть форму' : 'Добавить правило'}
+        </button>
       </div>
-
-      <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-5 gap-3 mb-6 p-4 bg-neutral-50/50 rounded-xl border border-neutral-100">
+      {editing &&       <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 rounded-xl border border-[var(--line)]">
         <div>
-          <label className="block text-xs font-semibold text-neutral-500 mb-1">Домен / IP / Geosite</label>
-          <input
+          <label className="block text-xs font-semibold text-neutral-500 mb-1" htmlFor="rule-0">Домен / IP / Geosite</label>
+          <input id="rule-0"
             type="text"
             required
             value={domainOrIp}
             onChange={(e) => setDomainOrIp(e.target.value)}
-            placeholder="domain:instagram.com"
-            className="w-full px-3 py-1.5 bg-white border border-neutral-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-neutral-900"
+            placeholder="domain:example.org"
+            className={field}
           />
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-neutral-500 mb-1">Действие</label>
-          <select
+          <label className="block text-xs font-semibold text-neutral-500 mb-1" htmlFor="rule-1">Действие</label>
+          <select id="rule-1"
             value={action}
             onChange={(e) => setAction(e.target.value)}
-            className="w-full px-3 py-1.5 bg-white border border-neutral-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-neutral-900"
+            className={field}
           >
-            <option value="proxy">Через ноду</option>
+            <option value="proxy">Через узел</option>
             <option value="direct">Напрямую</option>
             <option value="block">Блокировать</option>
             <option value="warp">WARP</option>
@@ -124,89 +138,81 @@ export const RoutingRules: React.FC = () => {
         </div>
 
         {action === "proxy" && <div>
-          <label className="block text-xs font-semibold text-neutral-500 mb-1">Нода выхода</label>
-          <select required value={targetNodeId} onChange={(e) => setTargetNodeId(e.target.value ? Number(e.target.value) : "")} className="w-full px-3 py-1.5 bg-white border border-neutral-200 rounded-lg text-xs">
-            <option value="">Выберите ноду</option>
+          <label className="block text-xs font-semibold text-neutral-500 mb-1" htmlFor="rule-2">Узел выхода</label>
+          <select id="rule-2" required value={targetNodeId} onChange={(e) => setTargetNodeId(e.target.value ? Number(e.target.value) : "")} className={field}>
+            <option value="">Выберите узел</option>
             {nodes.filter((node) => node.is_enabled !== false).map((node) => <option key={node.id} value={node.id}>{node.name} ({node.host})</option>)}
           </select>
         </div>}
 
         <div>
-          <label className="block text-xs font-semibold text-neutral-500 mb-1">Описание</label>
-          <input
+          <label className="block text-xs font-semibold text-neutral-500 mb-1" htmlFor="rule-3">Описание</label>
+          <input id="rule-3"
             type="text"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="Обход блокировки IG"
-            className="w-full px-3 py-1.5 bg-white border border-neutral-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-neutral-900"
+            placeholder="Необязательно"
+            className={field}
           />
         </div>
 
         <div className="flex items-end">
           <button
             type="submit"
-            disabled={createRuleMutation.isPending}
+            disabled={busy || !domainOrIp.trim()}
             className="ui-button ui-button-primary w-full"
           >
             <Plus className="w-4 h-4" />
-            <span>Добавить правило</span>
+            <span>Сохранить правило</span>
           </button>
         </div>
       </form>
-      {(createRuleMutation.isError || applyRulesMutation.isError) && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{(createRuleMutation.error || applyRulesMutation.error as Error)?.message}</p>}
-      {applyRulesMutation.isSuccess && <p className="mb-4 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">{applyRulesMutation.data?.message || "Правила применены"}</p>}
-
-      <div className="overflow-x-auto">
-        <table className="w-full text-xs text-left">
-          <thead className="text-neutral-500 bg-neutral-50 uppercase font-medium">
-            <tr>
-              <th className="px-4 py-2.5">Правило</th>
-              <th className="px-4 py-2.5">Действие</th>
-              <th className="px-4 py-2.5">Описание</th>
-              <th className="px-4 py-2.5 text-right">Удаление</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-neutral-100">
-            {rules.map((rule) => (
-              <tr key={rule.id} className="hover:bg-neutral-50/50">
-                <td className="px-4 py-3 font-mono text-neutral-800">{rule.domain_or_ip}</td>
-                <td className="px-4 py-3">
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
-                    rule.action === 'proxy' ? 'bg-indigo-50 text-indigo-700' : rule.action === 'direct' || rule.action === 'warp' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
-                  }`}>
-                    {translateStatus(rule.action)}
-                  </span>
-                </td>
-                <td className="px-4 py-3 text-neutral-500">{rule.description || '—'}</td>
-                <td className="px-4 py-3 text-right">
-                  <button
-                    aria-label={`Удалить правило ${rule.domain_or_ip}`}
-                    onClick={() => deleteRuleMutation.mutate(rule.id)}
-                    className="p-1 text-neutral-400 hover:text-red-600 rounded transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </td>
-              </tr>
-            ))}
-            {rules.length === 0 && (
-              <tr>
-                <td colSpan={4} className="px-4 py-6 text-center text-neutral-400">
-                  Правила маршрутизации не заданы
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+}
+      {nodeError && <p role="alert">Не удалось загрузить узлы. <button onClick={() => reloadNodes()}>Повторить</button></p>}
+      <div className="grid gap-3 sm:grid-cols-[1fr_210px]">
+        <div className="relative min-w-0"><Search size={16} className="absolute left-3 top-3 text-neutral-500"/>
+          <input type="search" aria-label="Поиск правил" style={{paddingLeft:36}} className={field} value={search} onChange={e => setSearch(e.target.value)} placeholder="Адрес, описание или узел" />
+        </div>
+        <select className={field} aria-label="Фильтр по действию" value={filter} onChange={e => setFilter(e.target.value)}>
+          <option value="">Все действия</option>
+          {Object.entries(actions).map(([key,title]) => <option key={key} value={key}>{title}</option>)}
+        </select>
       </div>
-<div className="ui-actionbar mt-6"><p className="text-sm text-neutral-500">Применить сохранённые правила к подключённым клиентам</p>        <button
-          onClick={() => applyRulesMutation.mutate()}
-          disabled={applyRulesMutation.isPending}
-          className="ui-button ui-button-primary"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${applyRulesMutation.isPending ? 'animate-spin' : ''}`} />
-          <span>Применить правила</span>
-        </button></div>
+      {error && <p role="alert">Не удалось загрузить правила. <button onClick={() => refetch()}>Повторить</button></p>}
+      {isLoading && <p role="status">Загрузка правил…</p>}
+      {!error && !isLoading && !shown.length && <p className="py-6 text-center text-sm text-neutral-500">
+        {rules.length ? <>Совпадений нет. <button className="underline" onClick={() => { setSearch(''); setFilter(''); }}>Сбросить фильтры</button></> : 'Правила маршрутизации не заданы'}
+      </p>}
+      <ul>{shown.map(rule => <li key={rule.id} className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 border-t border-[var(--line)] py-3 text-sm sm:grid-cols-[1fr_32%_auto]">
+        <div className="min-w-0 [overflow-wrap:anywhere]">
+          <code>{rule.domain_or_ip}</code>
+          {rule.description && <p className="mt-1 text-neutral-500">{rule.description}</p>}
+        </div>
+        <div className="col-start-1 row-start-2 flex flex-wrap items-center gap-2 sm:col-start-2 sm:row-start-1">
+          <span className={`rounded-lg px-2 py-1 text-xs font-medium ${rule.action === 'block' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-800'}`}>{actions[rule.action] || rule.action}</span>
+          <span className="break-all">{destination(rule)}</span>{!rule.is_active && <span>Отключено</span>}
+        </div>
+        <button className="ui-button ui-button-secondary col-start-2 row-start-1 hover:text-red-600 sm:col-start-3"
+          aria-label={`Удалить правило ${rule.domain_or_ip}`} disabled={busy} onClick={() => {
+            if (!window.confirm(`Удалить правило «${rule.domain_or_ip}»?`)) return;
+            applyRulesMutation.reset();
+            createRuleMutation.reset();
+            deleteRuleMutation.mutate(rule.id);
+          }}><Trash2 size={16}/></button>
+      </li>)}</ul>
+    </section>
+    {failure && <p role="alert" className="text-sm text-red-600">{failure.message}</p>}
+    <div className="ui-actionbar">
+      <p className="text-sm text-neutral-500" role="status">{changed ? 'Изменения сохранены. Примените их к Xray.' :
+        applyRulesMutation.data?.message || 'Применение обновит все правила Xray, включая скрытые фильтром.'}</p>
+      <button disabled={busy || isLoading || !!error} onClick={() => {
+        createRuleMutation.reset();
+        deleteRuleMutation.reset();
+        applyRulesMutation.mutate(undefined, { onSuccess: () => setChanged(false) });
+      }} className="ui-button ui-button-primary shrink-0">
+        <RefreshCw size={16} className={applyRulesMutation.isPending ? 'animate-spin' : ''}/>
+        {applyRulesMutation.isPending ? 'Применение…' : 'Применить правила'}
+      </button>
     </div>
-  );
+  </>;
 };

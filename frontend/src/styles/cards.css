@@ -1,0 +1,122 @@
+/* Общая палитра и карточки разделов */
+html:root:not([data-theme=dark]) {
+  --canvas: #f4f6f5;
+  --ink: #172e2a;
+  --muted: #576c67;
+  --line: #dde6e3;
+  --soft: #ecf2f0;
+  --accent: #007e5a;
+}
+html:root[data-theme=dark] {
+  --canvas: #101b22;
+  --surface: #1a2932;
+  --ink: #ecf3f6;
+  --muted: #a3b6c1;
+  --line: #30434d;
+  --soft: #233640;
+}
+body { font-variant-numeric: tabular-nums; }
+.page-layout .ui-card, .settings-content .ui-card, .dashboard-page .overview-metric, .client-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 3px 14px #102e2205;
+}
+.dashboard-page .metric-icon { border-radius: 14px; }
+.dashboard-page .overview-metric strong { letter-spacing: -.025em; }
+.dashboard-page a.overview-metric:hover, .client-card:focus-within { border-color: var(--accent); }
+.client-cards, .node-list.node-cards { display: grid; gap: 16px; }
+.client-card-sort {
+  display: flex;
+  gap: 16px;
+  padding: 12px 20px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.client-card-sort button { cursor: pointer; padding: 6px 0; }
+.client-card-sort button[aria-pressed=true] { color: var(--ink); font-weight: 650; }
+.client-cards {
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,320px),1fr));
+  padding: 16px;
+  background: var(--canvas);
+  border-block: 1px solid var(--line);
+}
+.client-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 18px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.client-card > div + div { border-top: 1px solid var(--line); padding-top: 12px; }
+.client-card .client-protocols { max-width: none; flex-wrap: wrap; }
+.client-card .client-protocols > span { font-size: 11px; }
+.client-card .client-identity { min-width: 0; }
+.client-card .client-identity > div { min-width: 0; }
+.client-card .client-traffic-value::before { content: 'Трафик за период'; display: block; color: var(--muted); font-size: 12px; }
+.client-card > div:last-child { margin-top: auto; }
+.client-card .client-row-actions { justify-content: start; gap: 8px; flex-wrap: wrap; }
+.client-card .client-row-actions button { min-width: 38px; min-height: 38px; }
+.client-card .client-delete-action { margin-left: auto; }
+.client-cards .client-list-empty { grid-column: 1 / -1; }
+.subscription-preview {
+  margin: auto;
+  border-radius: 18px;
+  padding: 22px;
+  color: var(--ink);
+  background: var(--surface);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.subscription-preview svg { max-width: 100%; height: auto; margin: 16px auto; }
+.subscription-preview::backdrop { background: #05181399; }
+.node-list.node-cards { grid-template-columns: repeat(auto-fit,minmax(min(100%,350px),1fr)); }
+.node-cards .node-list-row {
+  grid-template-columns: minmax(0,1fr) auto;
+  align-content: start;
+  gap: 14px;
+}
+.node-cards .node-list-row > :first-child, .node-cards .node-list-row > :last-child { grid-column: 1 / -1; }
+.node-cards .node-list-row > :last-child {
+  display: flex;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  justify-content: start;
+}
+.node-cards .node-list-row h3 { font-size: 16px; overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+  .client-cards { padding: 8px; gap: 10px; }
+  .client-card { padding: 14px; }
+  .client-card-sort { gap: 10px; padding: 10px; }
+  .client-card-sort span { flex-basis: 100%; }
+  .node-cards .node-list-row { grid-template-columns: minmax(0,1fr); }
+  .node-cards .node-list-row > p { text-align: left; }
+}
+
+.resource-cards, .dashboard-services .dashboard-service-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,260px),1fr));
+  gap: 12px;
+}
+.resource-cards > *, .dashboard-services .dashboard-service {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.dashboard-services .dashboard-service-list { padding-block: 12px; }
+.dashboard-services .dashboard-service > div { min-width: 0; }
+.dashboard-page .dashboard-metrics {
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,210px),1fr));
+  gap: 14px;
+}
+.page-layout .page-header { border: 0; padding-bottom: 0; margin-bottom: 20px; }
+.page-layout .page-content { gap: 18px; }

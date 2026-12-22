@@ -208,6 +208,21 @@ async def test_client_sort_search_and_status_filters(auth_headers):
 
 
 @pytest.mark.asyncio
+async def test_admin_network_search(auth_headers, monkeypatch):
+    async def networks(db, clients):
+        return {c.id: {"city": "Москва", "provider": "ТестНет"} if c.name == "A" else None for c in clients}
+
+    monkeypatch.setattr("app.services.client_devices.network_summary", networks)
+    async with AsyncSessionLocal() as session:
+        session.add_all([Client(name=name, phone="", email="", is_active=True) for name in ("A", "B")])
+        await session.commit()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for term in ("мОск", "тестнет"):
+            result = await client.get("/api/v1/clients", params={"q": term}, headers=auth_headers)
+            assert [row["name"] for row in result.json()] == ["A"]
+
+
+@pytest.mark.asyncio
 async def test_awg_traffic_counter_reset_and_quota_disable():
     async with AsyncSessionLocal() as session:
         client_row = Client(name="Limited", phone="", email="", traffic_limit=100, is_active=True)

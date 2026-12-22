@@ -154,7 +154,7 @@ async def get_clients(
         query = query.where(Client.group_id.is_(None) if group_id == 0 else Client.group_id == group_id)
     if exit_node_id is not None:
         query = query.where(Client.exit_node_id.is_(None) if exit_node_id == 0 else Client.exit_node_id == exit_node_id)
-    if q.strip():
+    if q.strip() and not is_admin:
         pattern = f"%{q.strip()}%"
         query = query.where(or_(Client.name.ilike(pattern), Client.phone.ilike(pattern), Client.email.ilike(pattern)))
     filter_status = status or status_filter or "all"
@@ -162,6 +162,19 @@ async def get_clients(
     now = datetime.now(timezone.utc)
     if filter_status != "all":
         clients = [client for client in clients if access_allowed(client, now) == (filter_status == "active")]
+    networks = {}
+    if is_admin and clients:
+        from app.services.client_devices import network_summary
+        networks = await network_summary(db, clients)
+        term = q.strip().casefold()
+        if term:
+            clients = [
+                c for c in clients
+                if any(term in (field or "").casefold() for field in (
+                    c.name, c.phone, c.email, (networks.get(c.id) or {}).get("city"),
+                    (networks.get(c.id) or {}).get("provider"),
+                ))
+            ]
     profiles_result = await db.execute(select(ClientProfile).where(ClientProfile.client_id.in_([c.id for c in clients]))) if clients else None
     profiles_by_client: dict[int, list[ClientProfile]] = {}
     globally_enabled = await enabled_profile_kinds(db)
@@ -199,8 +212,6 @@ async def get_clients(
         for c in clients
     ]
     if is_admin and clients:
-        from app.services.client_devices import network_summary
-        networks = await network_summary(db, clients)
         for row in result:
             row['network'] = networks.get(row['id'])
     if sort == "online":
