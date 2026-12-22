@@ -23,3 +23,4 @@ paramiko==5.1.0
 
 PyYAML==6.0.3
 tzdata==2026.6
+maxminddb==3.3.0

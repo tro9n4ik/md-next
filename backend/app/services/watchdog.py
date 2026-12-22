@@ -87,27 +87,22 @@ class WatchdogService:
         try:
             async with httpx.AsyncClient(proxy=proxy, timeout=self.probe_timeout, follow_redirects=False, verify=probe_tls_context(), trust_env=False) as client:
                 response = await client.get(self.probe_url)
-                return response.status_code < 500, int((time.monotonic() - start) * 1000)
+                return 200 <= response.status_code < 300, int((time.monotonic() - start) * 1000)
         except Exception as exc:
             logger.debug("cluster.probe.failed id=%s host=%s reason=%s", node.id, node.host, exc)
             return False, 0
 
     async def _update_country(self, node: Node):
-        """Не влияет на оценку здоровья ноды; запрос не чаще раза в шесть часов."""
-        if not probe_enabled() or time.monotonic() < self.country_checked.get(node.id, 0):
+        from app.services.node_monitor import location
+        if time.monotonic() < self.country_checked.get(node.id, 0):
             return
-        self.country_checked[node.id] = time.monotonic() + 21600
+        self.country_checked[node.id] = time.monotonic()+21600
         try:
-            async with httpx.AsyncClient(proxy=f"socks5://127.0.0.1:{probe_port_for_node(node.id)}", timeout=3, trust_env=False, verify=probe_tls_context()) as client:
-                response = await client.get("https://www.cloudflare.com/cdn-cgi/trace")
-                response.raise_for_status()
-            values = dict(line.split("=", 1) for line in response.text.splitlines() if "=" in line)
-            code = values.get("loc", "").upper()
-            if len(code) == 2 and code.isascii() and code.isalpha():
-                node.country_code = code
+            geo = await asyncio.to_thread(location,node.host)
+            if geo.get('country'):
+                node.country_code = geo['country']
         except Exception:
-            # Недоступность геоданных не должна включать резервирование.
-            self.country_checked[node.id] = time.monotonic() + 300
+            logger.debug("Локальная база GeoIP недоступна",exc_info=True)
 
     async def _update_all_nodes_ping(self, session: AsyncSession, settings: Optional[dict] = None):
         settings = settings or await get_failover_settings(session)
@@ -126,7 +121,7 @@ class WatchdogService:
                 continue
             connected, ping_ms = await self._check_node_ping(node.host, node.port)
             probe = await self._probe_node_egress(node) if connected else None
-            country = SimpleNamespace(id=node.id, country_code=node.country_code)
+            country = SimpleNamespace(id=node.id, host=node.host, country_code=node.country_code)
             if connected and (probe is None or probe[0]) and ping_ms <= settings["ping_threshold_ms"]:
                 await self._update_country(country)
             measurements[node.id] = (connected, ping_ms, probe, country.country_code)
@@ -201,15 +196,16 @@ class WatchdogService:
         current = await get_selected_node(session)
         if (current.id if current else None) == (node.id if node else None):
             return False
+        target_id = node.id if node else None
         try:
             ok, detail = await apply_active_node(session, node, source="auto")
         except Exception:
             await session.rollback()
-            logger.exception("Ошибка автоматического переключения кластера: целевой узел=%s", getattr(node, "id", None))
+            logger.exception("Ошибка автоматического переключения кластера: целевой узел=%s", target_id)
             return False
         if not ok:
             await session.rollback()
-            logger.error("Ошибка автоматического переключения кластера: целевой узел=%s, причина=%s", getattr(node, "id", None), detail)
+            logger.error("Ошибка автоматического переключения кластера: целевой узел=%s, причина=%s", target_id, detail)
             return False
         self.last_switch_time = time.monotonic()
         logger.warning("Автоматическое переключение кластера: причина=%s, прежний узел=%s, новый узел=%s", reason, getattr(current, "id", None), getattr(node, "id", None))
@@ -232,9 +228,12 @@ class WatchdogService:
             select(Node).where(Node.is_enabled.is_(True), Node.is_active.is_(True), Node.status == "healthy")
             .order_by(Node.priority, Node.id)
         )).scalars().all()
-        candidate = next((node for node in healthy if node.id != current_node_id), None)
-        if candidate:
-            await self._switch(session, candidate, "node_unhealthy")
+        candidates = [node.id for node in healthy if node.id != current_node_id]
+        if candidates:
+            for candidate_id in candidates:
+                candidate = await session.get(Node,candidate_id)
+                if candidate and candidate.status == 'healthy' and candidate.is_enabled and await self._switch(session,candidate,"node_unhealthy"):
+                    break
         elif settings["fallback_action"] == "direct":
             await self._switch(session, None, "all_nodes_unhealthy")
         else:
@@ -249,6 +248,18 @@ class WatchdogService:
         await session.commit()
         selected = await get_selected_node(session)
         manual_direct = await is_manual_direct_route(session)
+
+        if settings["mode"] == "auto" and not manual_direct:
+            from app.services.node_policy import choose
+            decision = await choose(session, self, selected, settings)
+            if decision:
+                target, reason = decision
+                if not selected or selected.id != target.id:
+                    if await self._switch(session,target,reason):
+                        return
+                    selected = await get_selected_node(session)
+                if selected and selected.is_enabled and selected.status == 'healthy':
+                    return
 
         if settings["mode"] == "auto" and selected is None and not manual_direct:
             first_healthy = (await session.execute(

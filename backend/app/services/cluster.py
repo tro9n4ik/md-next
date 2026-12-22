@@ -51,14 +51,19 @@ async def apply_active_node(db: AsyncSession, node: Optional[Node], *, source: s
 async def _apply_active_node(db: AsyncSession, node: Optional[Node], *, source: str) -> tuple[bool, str]:
     telegram_proxy = None
     if node is not None:
+        from app.services.node_monitor import needs_preflight, egress
+        if await needs_preflight(db):
+            result = await egress(db, node)
+            if not result or not result[0]:
+                return False, "Проверка выхода в интернет через ноду не прошла. Маршрут сохранён."
         warp_node = await db.get(Setting, "warp.node_id")
         warp_usage = await db.get(Setting, "warp.usage")
         if warp_node and warp_node.value:
             from app.services.warp import WarpService
-            port = await db.get(Setting, "warp.node_port")
+            ipv4 = await db.get(Setting, "warp.ipv4_only")
             if warp_usage and warp_usage.value != "off":
                 try:
-                    trace = await WarpService.test_target(db, {"node_id": node.id, "port": int(port.value) if port else 40000})
+                    trace = await WarpService.test_target(db, {"node_id": node.id, "port": 40001 if ipv4 and ipv4.value=="false" else 40000})
                 except Exception:
                     return False, "WARP новой ноды недоступен. Прежний общий выход сохранён."
                 if trace.get("warp") not in {"on", "plus"} or trace.get("country") == "RU":

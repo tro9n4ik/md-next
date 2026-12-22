@@ -34,10 +34,11 @@ async def pause_background():
     from app.services.watchdog import watchdog
     from app.services.traffic_collector import start_traffic_collector
     from app.services.notifications import notification_loop
+    from app.services.node_monitor import monitoring_loop
     running=watchdog.is_running
     tasks=[]
     if running: await watchdog.stop()
-    for name,factory in [('traffic_task',start_traffic_collector),('notification_task',notification_loop)]:
+    for name,factory in [('monitor_task',monitoring_loop),('traffic_task',start_traffic_collector),('notification_task',notification_loop)]:
         task=getattr(app.state,name,None)
         if task and not task.done():
             task.cancel()
@@ -67,7 +68,7 @@ async def history(node_id:int, hours:int=Query(24,ge=1,le=720), db=Depends(get_d
         func.max(case((NodeSample.healthy.is_(False),NodeSample.reason),else_=''))).where(*conditions).group_by(bucket).order_by(bucket))).all()
     points=[{'ts':ts,'healthy':bool(healthy),'ping_ms':ping,'reason':reason or 'ok'} for ts,healthy,ping,reason in rows]
     events=(await db.execute(select(Event).where(Event.category.in_(['node','cluster']),Event.ts>=cutoff).order_by(Event.ts.desc()))).scalars().all()
-    relevant=[e for e in events if (e.meta or {}).get('node_id')==node_id or (e.meta or {}).get('from_node_id')==node_id]
+    relevant=[e for e in events if (e.meta or {}).get('node_id')==node_id or (e.meta or {}).get('from_node_id')==node_id or (e.meta or {}).get('previous_node_id')==node_id]
     return {'points':points,'sample_count':stats[0],'availability':round(100*(stats[1] or 0)/stats[0],2) if stats[0] else None,
         'last_failure':stats[2],'events':[{'ts':e.ts,'message':e.message,'reason':(e.meta or {}).get('reason')} for e in relevant[:50]]}
 
@@ -223,6 +224,7 @@ async def restore(request:RestoreRequest,db=Depends(get_db),user=Depends(get_cur
         try:
             # Clear bindings rather than reviving stale one-time codes from a backup.
             await db.execute(text('DELETE FROM telegram_links'))
+            await db.execute(text('DELETE FROM node_metrics'))
             # Связи приглашений с нодами проверяются после замены строк.
             await db.execute(text('PRAGMA defer_foreign_keys=ON'))
             for table in reversed(backups.TABLES): await db.execute(text(f'DELETE FROM {table}'))

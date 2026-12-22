@@ -300,6 +300,17 @@ async def _delete_node(node_id, db, current_user):
             "в разделе «Маршрутизация». Отключённые правила также сохраняют привязку."
         ))
 
+    from app.services.node_monitor import read, write, needs_preflight
+    from app.models.operations import NodeMetric
+    policy = await read(db,'policy',{})
+    if any(w['node_id']==node_id for w in policy.get('schedule',[])):
+        raise HTTPException(409, detail="Сначала удалите узел из расписания.")
+    if policy:
+        policy['warp_ids'] = [i for i in policy.get('warp_ids',[]) if i!=node_id]
+        policy.get('capacity',{}).pop(str(node_id),None)
+        await write(db,'policy',policy)
+    await db.execute(delete(NodeMetric).where(NodeMetric.node_id==node_id))
+    await db.execute(delete(Setting).where(Setting.key==f'ops.runtime.warp.{node_id}'))
     setting = await db.get(Setting, "active_node_id")
     remaining = (await db.execute(select(Node).where(Node.id != node_id).order_by(Node.priority, Node.id))).scalars().all()
     next_active_node = None
@@ -309,6 +320,8 @@ async def _delete_node(node_id, db, current_user):
                                  and selectable(candidate)), None)
         if next_active_node is None and (await get_failover_settings(db))["fallback_action"] == "keep":
             raise HTTPException(409, detail="Сначала выберите доступную ноду. Настройки запрещают автоматический прямой выход.")
+        if next_active_node and await needs_preflight(db):
+            raise HTTPException(409, detail="Перед удалением активной ноды переключите маршрут на проверенный узел.")
         setting.value = str(next_active_node.id) if next_active_node else "direct:auto"
     elif setting and setting.value.isdigit():
         next_active_node = next((candidate for candidate in remaining if candidate.id == int(setting.value)), None)
@@ -584,7 +597,9 @@ async def _register_node(node_data, db):
 
     active_node = await XrayService.get_active_node(db)
 
-    if failover_mode == "auto" and active_node is None and not await is_manual_direct_route(db):
+    # При строгой проверке первую активацию делает наблюдатель после запуска Xray на ноде.
+    from app.services.node_monitor import needs_preflight
+    if failover_mode == "auto" and active_node is None and not await is_manual_direct_route(db) and not await needs_preflight(db):
         # The route lock owns creation/update of active_node_id. Creating it
         # before acquiring that lock races with a simultaneous registration.
         # register_node already owns the route lock, before its first DB write.

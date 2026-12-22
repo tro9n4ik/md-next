@@ -30,34 +30,18 @@ const AccountPage = require('../src/pages/AccountPage.tsx').default;
 const HelpPage = require('../src/pages/HelpPage.tsx').default;
 const { wikiArticles, wikiCategories, findWikiArticles } = require('../src/data/wiki.ts');
 const { NodesManager } = require('../src/components/NodesManager.tsx');
-const { NodeTransportField } = require('../src/components/NodeControl.tsx');
 const Metrics = require('../src/components/Metrics.tsx').default;
 const DashboardPage = require('../src/pages/DashboardPage.tsx').default;
 const { panelPolling, panelPollNotice } = require('../src/utils/panelPolling.ts');
 const subadmin = { id: 2, username: 'issuer', role: 'subadmin', view_all_clients: false, can_issue_subscriptions: true, can_delete_subscriptions: false, can_pause_subscriptions: false };
 const admin = { ...subadmin, id: 1, username: 'admin', role: 'admin' };
 
-test('Приглашение предлагает стандартный канал и KedrLink с отдельным описанием трафика', () => {
-  for (const value of ['xray', 'mdnt']) {
-    const html = renderToStaticMarkup(React.createElement(NodeTransportField, { value, onChange: () => {} }));
-    assert.match(html, /Управляющий канал/);
-    assert.match(html, /value="xray"/);
-    assert.match(html, /value="mdnt"/);
-    assert.match(html, /KedrLink/);
-    if (value === 'mdnt') assert.match(html, /VPN-трафик продолжает идти через Xray/);
-  }
-});
-
-test('Доступность KedrLink отделена от состояния VPN-ноды', () => {
+test('Старая нода остаётся в списке без управления агентом', () => {
   const query = fixture();
-  query.setQueryData(['nodes'], [{id: 1, name: 'Нода с агентом', host: '192.0.2.1', port: 443, protocol: 'vless', transport: 'mdnt', status: 'healthy', is_enabled: true, ping_ms: 30}]);
-  query.setQueryData(['nodeControl', 1], { transport: 'mdnt', state: 'offline', seen_at: null, agent_version: '0.1.0', uptime_ms: 1234,
-    command: { id: 'test', kind: 'status', status: 'expired', result: null } });
+  query.setQueryData(['nodes'], [{id: 1, name: 'Существующий узел', host: '192.0.2.1', port: 443, protocol: 'vless', transport: 'mdnt', status: 'healthy', is_enabled: true, ping_ms: 30}]);
   const html = render(NodesManager, admin, query);
-  assert.match(html, /KedrLink — Go-агент/);
-  assert.match(html, /Агент не на связи/);
-  assert.match(html, /Нода не ответила на проверку за 60 секунд/);
-  assert.match(html, /Проверить агент/);
+  assert.match(html, /Существующий узел/);
+  assert.doesNotMatch(html, /KedrLink|Проверить агент|Go-агент/);
   query.clear();
 });
 
@@ -558,4 +542,22 @@ test('Флаг страны отображается картинкой, а ко
   assert.equal(html.replace(/<[^>]*>/g, ''), 'FI');
   assert.doesNotMatch(render('ZZ'), /<img/);
   assert.match(render(null), /Страна ещё не определена/);
+});
+
+
+test('Диагностика узлов доступна только в разделе администратора', () => {
+  const query = fixture();
+  assert.match(render(NodesManager, admin, query), /Диагностика, трафик и расписание/);
+  assert.doesNotMatch(render(NodesManager, subadmin, query), /Диагностика, трафик и расписание/);
+  query.clear();
+});
+
+test('Расписание копий показывает результат проверки и не заполняет поле пароля', () => {
+  const { BackupSchedule } = require('../src/components/NodeInsights.tsx');
+  const query = fixture();
+  query.setQueryData(['node-insights'], { backup: { enabled: true, hour: 5, keep: 7, last: { at: 1797900000, ok: true } } });
+  const html = render(BackupSchedule, admin, query);
+  assert.match(html, /Восстановление проверено/);
+  assert.match(html, /type="password"[^>]+value=""/);
+  query.clear();
 });
