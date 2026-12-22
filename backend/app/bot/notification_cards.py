@@ -45,7 +45,7 @@ def node_recovered(node, seconds, checks, now=None):
 
 def route_changed(previous, node, reason, now=None):
     titles = {"failback": "Возврат на основную ноду", "manual": "Выход изменён вручную", "route_unset": "Выход через ноду включён"}
-    causes = {"node_unhealthy": "Прежняя нода недоступна", "all_nodes_unhealthy": "Все ноды недоступны", "failback": "Основная нода снова стабильно доступна", "manual": "По команде администратора", "route_unset": "Выбрана доступная нода"}
+    causes = {"schedule": "По расписанию", "quality": "Выбран более стабильный канал", "node_unhealthy": "Прежняя нода недоступна", "all_nodes_unhealthy": "Все ноды недоступны", "failback": "Основная нода снова стабильно доступна", "manual": "По команде администратора", "route_unset": "Выбрана доступная нода"}
     label = lambda n: safe(n.name) if n else "Прямой выход сервера"
     return card("🟠" if node is None else "🔄", titles.get(reason, "Выход переключён"),
                 [f"Было: <b>{label(previous)}</b>", f"Стало: <b>{label(node)}</b>", safe(causes.get(reason, "Маршрут обновлён"))],

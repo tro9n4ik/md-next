@@ -42,6 +42,7 @@ export default function ClientExitRoute({ clientId, clientName }: { clientId: nu
   const queryKey = ['clientExitRoute', clientId];
   const query = useQuery<RouteData>({ queryKey, queryFn: () => read(`/api/v1/clients/${clientId}/exit-route`), refetchInterval: 15000 });
   const [draft, setDraft] = useState<number | null | undefined>(undefined);
+  const [country, setCountry] = useState('');
   const [notice, setNotice] = useState('');
   const section = useRef<HTMLElement>(null);
   const saved = query.data?.route.node_id ?? null;
@@ -65,7 +66,7 @@ export default function ClientExitRoute({ clientId, clientName }: { clientId: nu
     },
     onError: (error: Error) => setNotice(error.message),
   });
-  const change = (value: number | null) => { setDraft(value); setNotice(''); };
+  const change = (value: number | null) => { if (value === null) setCountry(''); setDraft(value); setNotice(''); };
   const data = query.data;
   const chosen = selected === null ? data?.common.node : data?.nodes.find(node => node.id === selected);
   const unavailable = selected !== null && (!chosen?.selectable || chosen.status !== 'healthy');
@@ -91,7 +92,19 @@ export default function ClientExitRoute({ clientId, clientName }: { clientId: nu
       {selected === null ? <div className="client-exit-common"><Globe2 size={21} /><div><b>Сейчас: {commonName(data.common)}</b>
         <p>Клиент использует общие правила маршрутизации, WARP и резервирование панели.</p></div>{data.common.node?.country_code && <CountryFlag code={data.common.node.country_code} />}</div> : <>
         <div className="client-exit-nodes-heading"><h3>Нода клиента</h3><span>Количество подписок помогает распределять клиентов. Это не замер нагрузки.</span></div>
-        <div className="client-exit-nodes" role="group" aria-label="Нода клиента">{data.nodes.map(node => <button key={node.id} type="button"
+        <label className="text-sm">Страна выхода <select className="rounded-lg border border-neutral-200 bg-transparent p-2" value={country} onChange={event=>{
+          const code = event.target.value;
+          setCountry(code);
+          const target = data.nodes.filter(n=>n.country_code===code && n.selectable && n.status==='healthy')
+            .sort((a,b)=>(a.ping_ms||Infinity)-(b.ping_ms||Infinity))[0];
+          if (target) change(target.id);
+          else if (code) setNotice('В этой стране нет доступных нод. Маршрут не изменён.');
+        }} disabled={mutation.isPending}>
+          <option value="">Все страны</option>
+          {[...new Set(data.nodes.map(n=>n.country_code).filter((code): code is string=>!!code && /^[A-Z]{2}$/.test(code)))].sort().map(code=>
+            <option key={code} value={code}>{new Intl.DisplayNames(['ru'],{type:'region'}).of(code)}</option>)}
+        </select></label>
+        <div className="client-exit-nodes" role="group" aria-label="Нода клиента">{data.nodes.filter(n=>!country||n.country_code===country).map(node => <button key={node.id} type="button"
           className={`client-exit-node ${selected === node.id ? 'selected' : ''}`} aria-pressed={selected === node.id}
           disabled={mutation.isPending || (!node.selectable && selected !== node.id)} onClick={() => change(node.id)}>
           <span className="client-exit-node-title"><CountryFlag code={node.country_code} /><b>{node.name}</b><span className="client-exit-radio">{selected === node.id && <Check size={12} />}</span></span>

@@ -36,8 +36,11 @@ async def client_list(message,actor,page=0):
     async with AsyncSessionLocal() as db:
         clients=(await db.execute(select(Client).order_by(Client.id.desc()))).scalars().all()
     now=datetime.now(timezone.utc);q=state.get('q','').casefold();kind=state.get('filter','all')
-    clients=[c for c in clients if q in ' '.join([c.name,c.phone or '',c.email or '']).casefold()]
-    if kind=='soon': clients=[c for c in clients if c.expires_at and now<utc(c.expires_at)<=now+timedelta(days=7)]
+    clients=[c for c in clients if q.lstrip('#№') == str(c.id) or q in ' '.join([c.name,c.phone or '',c.email or '']).casefold()]
+    if kind=='recent':
+        from .dashboard import recent
+        clients=[c for c in clients if recent(c,now)]
+    elif kind=='soon': clients=[c for c in clients if c.expires_at and now<utc(c.expires_at)<=now+timedelta(days=7)]
     elif kind=='quota': clients=[c for c in clients if (info:=limit_info(c))['blocked_reason']=='monthly_quota' or info['cdn_quota_exhausted']]
     elif kind=='paused': clients=[c for c in clients if not c.is_active]
     from . import admin_compact,admin_console
@@ -150,10 +153,11 @@ async def callback(callback):
             return
         if action=='search':
             inputs[(actor,callback.message.chat.id)]={'kind':'search','expires':time.monotonic()+300}
-            await show_screen(callback.message,'Отправьте имя, телефон или почту. /cancel отменяет ввод.',keyboard([('Отмена','ops:list:0')]),edit=True);return
+            await show_screen(callback.message,'Отправьте имя, номер клиента, телефон или почту. /cancel отменяет ввод.',keyboard([('Отмена','ops:list:0')]),edit=True);return
         if action=='filters':
             await show_screen(callback.message,'<b>Фильтр</b>',keyboard(
-                [('Все','ops:filter:all'),('Истекают','ops:filter:soon')],
+                [('Все','ops:filter:all'),('Активны за 3 мин','ops:filter:recent')],
+                [('Истекают за неделю','ops:filter:soon')],
                 [('Лимит','ops:filter:quota'),('Пауза','ops:filter:paused')],
                 [('← Подписки','ops:list:0')]),edit=True);return
         if action.startswith('filter:'):
@@ -178,6 +182,16 @@ async def callback(callback):
             else:await detail(callback.message,v['id'])
             return
         command,value=action.split(':',1);parts=value.split(':');client_id=int(parts[0])
+        if command in ('exit','group','routes'):
+            from . import admin_compact,admin_console
+            key={'exit':'client_exit','group':'client_group','routes':'client_routes'}[command]
+            async with AsyncSessionLocal() as db:
+                client=await db.get(Client,client_id)
+                if not client: raise ValueError('Клиент не найден')
+                context=client.name[:60]
+            await admin_compact.bound_action(admin_console,callback.message,actor,
+                dict(key=key,params={'client_id':client_id},context=context))
+            return
         if command=='detail': await detail(callback.message,client_id);return
         if command in ('conditions','more'):
             async with AsyncSessionLocal() as db: client=await db.get(Client,client_id)

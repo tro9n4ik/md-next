@@ -23,6 +23,7 @@ type Profile = { id: number; kind: string; is_enabled: boolean };
 type Client = ClientLimits & {
   id: number; name: string; phone?: string; email?: string; is_active: boolean;
   traffic_total: number; traffic_limit: number; traffic_up: number; traffic_down: number; profiles: Profile[];
+  network?: {city?: string; provider?: string; at:number} | null;
   connection_status: 'online' | 'offline' | 'unknown'; connected_protocols: string[];
   can_delete: boolean; can_pause: boolean; can_change_group: boolean;
   group_id: number | null; group: ClientGroup | null; last_seen_at: string | null;
@@ -226,6 +227,9 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
           </td>
           <td data-label="Активность и доступ"><span className={`client-presence ${client.connection_status === 'online' ? 'is-online' : ''}`}><i />{client.connection_status === 'online' ? 'Онлайн' : client.connection_status === 'unknown' ? 'Нет данных' : client.last_seen_at ? 'Был онлайн' : 'Офлайн'}</span>
             <p className="client-last-seen">{client.last_seen_at ? <time dateTime={client.last_seen_at}>{lastOnlineLabel(client.last_seen_at)}</time> : 'Активность ещё не зафиксирована'}</p>
+            {client.network && (client.network.city || client.network.provider) && <p className="client-last-seen">
+              VPN · {[client.network.city,client.network.provider].filter(Boolean).join(' · ')} · {new Date(client.network.at*1000).toLocaleString('ru')}
+            </p>}
             <span className={`client-access ${!client.is_active || !client.access_allowed ? 'is-blocked' : ''}`}>{!client.is_active ? 'Приостановлен' : client.access_allowed ? 'Доступ разрешён' : clientStatus(client.blocked_reason)}</span>
             <p className="client-expiry">{client.expires_at ? 'До ' : ''}{formatSubscriptionDate(client.expires_at)}</p>
           </td>

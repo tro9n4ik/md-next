@@ -3,7 +3,7 @@ import logging
 from typing import Optional
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.types import BotCommand
+from aiogram.types import BotCommand, BotCommandScopeChat
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,14 @@ class BotManager:
                     BotCommand(command="menu", description="Открыть меню"),
                     BotCommand(command="start", description="Вернуться на главный экран"),
                 ])
+                from app.services.telegram_settings import get_telegram_settings_from_db
+                from .dashboard import COMMANDS
+                owner = (await get_telegram_settings_from_db()).get('admin_id')
+                if owner and owner > 0:
+                    await self.bot.set_my_commands(
+                        [BotCommand(command=k, description=v) for k,v in COMMANDS.items()],
+                        scope=BotCommandScopeChat(chat_id=owner),
+                    )
             except Exception as exc:
                 logger.warning("Не удалось обновить список команд бота: %s", type(exc).__name__)
             self.polling_task = asyncio.create_task(self._poll())

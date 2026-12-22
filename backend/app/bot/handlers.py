@@ -32,10 +32,13 @@ def keyboard(*rows):
 
 def main_menu():
     return keyboard(
-        [("➕ Новая подписка", "sub:new")],
-        [("📋 Подписки", "ops:list:0")],
-        [("🛠 Управление панелью", "adm:home")],
-        [("🌍 Ноды", "adm:nodes"), ("⚙️ Система", "md:system"), ("❔ Помощь", "md:help")],
+        [("👥 Клиенты", "ops:filter:all"), ("➕ Подписка", "sub:new")],
+        [("🔎 Найти клиента", "ops:search"), ("⏳ Истекают", "ops:filter:soon")],
+        [("🌍 Узлы", "adm:nodes"), ("☁️ WARP", "md:go:warp"), ("📊 Трафик", "md:traffic:day")],
+        [("🔀 Маршруты", "md:go:routing"), ("DNS", "md:go:dns"), ("Протоколы", "md:go:protocols")],
+        [("📋 События", "md:go:events"), ("🔔 Уведомления", "md:inbox")],
+        [("💾 Копии", "md:go:backups"), ("🩺 Система", "md:system")],
+        [("☰ Все разделы", "adm:home"), ("↻ Обновить", "md:home"), ("Помощь", "md:help")],
     )
 
 
@@ -185,12 +188,27 @@ async def cmd_start(message: Message):
 
 
 async def home_text():
-    from app.models.client import Client
-    from app.services.client_limits import limit_info
-    async with AsyncSessionLocal() as db:
-        clients = (await db.execute(select(Client))).scalars().all()
-    active = sum(bool(limit_info(client)['access_allowed']) for client in clients)
-    return f"<b>MD-Next</b>\nПодписки: {len(clients)} · доступны: {active}"
+    from .dashboard import overview
+    try:
+        return await overview()
+    except Exception as exc:
+        logging.warning("Сводка Telegram недоступна: %s", type(exc).__name__)
+        return '<b>MD-Next</b> · Сводка временно недоступна. Меню работает.'
+
+
+async def navigate(message, actor, name, args=''):
+    from .dashboard import shortcut
+    try:
+        await shortcut(message, actor, name, args)
+    except Exception as exc:
+        logging.warning("Ошибка навигации Telegram: %s", type(exc).__name__)
+        await show_screen(message, "Не удалось открыть раздел. Попробуйте ещё раз.", main_menu(), edit=True)
+
+
+@router.message(Command("clients", "new", "search", "find", "nodes", "traffic", "warp",
+                        "dns", "routing", "events", "backups", "admin"))
+async def quick_command(message: Message, command):
+    await navigate(message, message.from_user.id, command.command, command.args or '')
 
 
 @router.message(Command("status"))
@@ -334,6 +352,10 @@ async def menu_callback(callback: CallbackQuery):
     if action == "md:home":
         admin_tools.inputs.pop((callback.from_user.id, message.chat.id), None)
         await show_screen(message, await home_text(), main_menu(), edit=True)
+    elif action.startswith(("md:go:", "md:traffic:", "md:zone:")) or action == "md:zones":
+        _, kind, arg = (action + ':').split(':', 2)
+        arg = arg.rstrip(':')
+        await navigate(message, callback.from_user.id, arg if kind == 'go' else kind, '' if kind == 'go' else arg)
     elif action == "md:system":
         await admin_console.section(message,callback.from_user.id,'system')
     elif action.startswith('md:inbox'):
@@ -361,11 +383,12 @@ async def menu_callback(callback: CallbackQuery):
             await show_screen(message, f"<b>🌐 Переключить выход на {escape(node.name)}?</b>\n\n"
                               "Маршрут клиентов изменится. Подключения могут кратковременно прерваться.", prepare_action(callback, "node", node.id), edit=True)
     elif action == "md:help":
-        await show_screen(message, "<b>Как пользоваться ботом</b>\n\n"
-                          "<b>Создать подписку</b> — введите имя, проверьте срок и лимит, подтвердите. Контакты добавляются по желанию.\n\n"
-                          "<b>Подписки</b> — найдите клиента по имени, телефону или почте. В карточке можно выдать подключение, продлить срок, изменить лимиты и профили.\n\n"
-                          "<b>Система</b> — состояние, выход через ноду и проверка соединения. Переключение требует подтверждения.\n\n"
-                          "<b>Назад</b> возвращает на предыдущий экран. /menu восстанавливает меню. Обработанный ввод убирается из чата; файлы выдаются только по запросу.", back_menu(), edit=True)
+        await show_screen(message, "<b>Быстрые действия</b>\n\n"
+                          "/search Иван — найти клиента\n/find DNS — найти настройку\n"
+                          "/new — создать подписку\n/nodes — сменить узел\n"
+                          "/traffic — трафик и часовой пояс\n/events — журнал\n"
+                          "/admin — все разделы\n/cancel — отменить ввод\n/menu — обновить сводку",
+                          back_menu(), edit=True)
     else:
         await show_screen(message, "Кнопка устарела. Откройте меню заново.", back_menu(), edit=True)
 
@@ -386,4 +409,4 @@ admin_console.register(router)
 async def unknown_text(message: Message):
     subscriptions.drafts.pop((message.from_user.id,message.chat.id),None)
     admin_tools.inputs.pop((message.from_user.id,message.chat.id),None)
-    await show_screen(message,await home_text()+'\n\nВыберите действие кнопкой. Для поиска откройте «Подписки → Найти».',main_menu())
+    await show_screen(message,await home_text()+'\n\nВыберите действие кнопкой. Для поиска введите /search и имя или /find и название действия.',main_menu())
