@@ -1,3 +1,5 @@
+import { Settings2 } from 'lucide-react';
+import PanelEditor from '../components/ui/PanelEditor';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '../utils/api';
@@ -19,7 +21,9 @@ export default function SubscriptionSettings() {
     if (!response.ok) throw new Error('Не удалось сохранить название подписки');
     return response.json();
   }, onSuccess: data => { cache.setQueryData(['subscription-settings'], data); setDraft(null); setNotice('Сохранено. Обновите подписку в VPN-приложении.'); }, onError: (error: Error) => setNotice(error.message) });
-  return <form id="subscription-settings-form" className="ui-card settings-subscription" onSubmit={event => { event.preventDefault(); if (dirty) save.mutate(); }}>
+  return <PanelEditor title="Подписки" subtitle="Основные" icon={<Settings2/>} busy={save.isPending}
+    facts={[['Название в приложении',settings.data?.name || '—'], ['Состояние',settings.isError?'Недоступно':settings.isLoading?'Загрузка…':dirty?'Есть изменения':'Сохранено']]}>
+    <form id="subscription-settings-form" className="ui-card settings-subscription" onSubmit={event => { event.preventDefault(); if (dirty) save.mutate(); }}>
     <div className="settings-subscription-content"><div className="settings-subscription-editor">
       <span className="settings-section-label">ПОДПИСКИ</span><h3>Название в приложении</h3>
       <p>Это имя увидят клиенты после добавления подписки в VPN-приложение.</p>
@@ -30,5 +34,5 @@ export default function SubscriptionSettings() {
     <footer className="settings-save-bar"><span>{dirty ? 'Есть несохранённые изменения' : <><Check size={15} />{settings.isSuccess ? 'Настройки актуальны' : 'Настройки подписки'}</>}</span><button type="submit" className="ui-button ui-button-primary" disabled={settings.isLoading || settings.isError || save.isPending || !name.trim() || !dirty}><Save size={16} />{save.isPending ? 'Сохранение…' : 'Сохранить'}</button></footer>
     {settings.isError && <p role="alert" className="settings-form-notice">Не удалось загрузить настройки. <button type="button" className="underline" onClick={() => settings.refetch()}>Повторить</button></p>}
     {notice && <p role="status" className="settings-form-notice">{notice}</p>}
-  </form>;
+  </form></PanelEditor>;
 }

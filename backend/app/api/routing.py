@@ -5,6 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
+from pydantic import BaseModel
+
 from app.api.auth import require_admin
 from app.db.database import get_db
 from app.models.node import Node
@@ -26,10 +28,15 @@ async def get_routing_rules(db: AsyncSession = Depends(get_db)):
 async def create_routing_rule(rule_data: RoutingRuleCreate, db: AsyncSession = Depends(get_db)):
     from app.services.cluster import _route_lock
     async with _route_lock:
-        return await _create_routing_rule(rule_data, db)
+        await _validate_rule(rule_data, db)
+        rule = RoutingRule(**rule_data.model_dump())
+        db.add(rule)
+        await db.commit()
+        await db.refresh(rule)
+        return rule
 
 
-async def _create_routing_rule(rule_data: RoutingRuleCreate, db: AsyncSession):
+async def _validate_rule(rule_data: RoutingRuleCreate, db: AsyncSession):
     try:
         validate_rule_value(rule_data.domain_or_ip)
     except ValueError as exc:
@@ -46,20 +53,51 @@ async def _create_routing_rule(rule_data: RoutingRuleCreate, db: AsyncSession):
             raise HTTPException(status_code=400, detail=f"Нода «{node.name}» отключена")
     else:
         rule_data.target_node_id = None
-    new_rule = RoutingRule(**rule_data.model_dump())
-    db.add(new_rule)
-    await db.commit()
-    await db.refresh(new_rule)
-    return new_rule
+
+
+async def _get_rule(db: AsyncSession, rule_id: int) -> RoutingRule:
+    rule = await db.get(RoutingRule, rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Правило не найдено")
+    return rule
+
+
+class RuleState(BaseModel):
+    is_active: bool
+
+
+@router.put("/rules/{rule_id}", response_model=RoutingRuleResponse)
+async def update_routing_rule(rule_id: int, data: RoutingRuleCreate, db: AsyncSession = Depends(get_db)):
+    from app.services.cluster import _route_lock
+    async with _route_lock:
+        rule = await _get_rule(db, rule_id)
+        await _validate_rule(data, db)
+        for key, value in data.model_dump(exclude={"is_active"}).items():
+            setattr(rule, key, value)
+        await db.commit()
+        await db.refresh(rule)
+        return rule
+
+
+@router.patch("/rules/{rule_id}", response_model=RoutingRuleResponse)
+async def set_rule_state(rule_id: int, data: RuleState, db: AsyncSession = Depends(get_db)):
+    from app.services.cluster import _route_lock
+    async with _route_lock:
+        rule = await _get_rule(db, rule_id)
+        if data.is_active:
+            await _validate_rule(RoutingRuleCreate.model_validate(rule, from_attributes=True), db)
+        rule.is_active = data.is_active
+        await db.commit()
+        await db.refresh(rule)
+        return rule
 
 
 @router.delete("/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_routing_rule(rule_id: int, db: AsyncSession = Depends(get_db)):
-    rule = (await db.execute(select(RoutingRule).where(RoutingRule.id == rule_id))).scalar_one_or_none()
-    if not rule:
-        raise HTTPException(status_code=404, detail="Правило не найдено")
-    await db.delete(rule)
-    await db.commit()
+    from app.services.cluster import _route_lock
+    async with _route_lock:
+        await db.delete(await _get_rule(db, rule_id))
+        await db.commit()
 
 
 @router.post("/apply")

@@ -1,3 +1,4 @@
+import PanelEditor from '../components/ui/PanelEditor';
 import Switch from './ui/Switch';
 import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -33,7 +34,9 @@ export const TelegramSettings: React.FC = () => {
   });
   if (isLoading) return <p className="text-sm text-neutral-500">Загрузка настроек...</p>;
   if (error || !data) return <p className="text-sm text-red-600">{error?.message || 'Настройки недоступны'}</p>;
-  return <TelegramForm key={dataUpdatedAt} tgSettings={data} tgMessage={tgMessage} setTgMessage={setTgMessage} />;
+  return <PanelEditor title="Telegram" subtitle="Telegram-бот" icon={<Send/>}
+    facts={[['Уведомления',data.notify_node_down || data.notify_failover || data.notify_quota ? 'Включены':'Выключены'],['Чат',data.admin_id || 'Не настроен'],['Подключение',data.token_set?'Настроено':'Не настроено']]}>
+    <TelegramForm key={dataUpdatedAt} tgSettings={data} tgMessage={tgMessage} setTgMessage={setTgMessage} /></PanelEditor>;
 };
 
 const TelegramForm: React.FC<{ tgSettings: TelegramSettings; tgMessage: TelegramMessage; setTgMessage: React.Dispatch<React.SetStateAction<TelegramMessage>> }> = ({ tgSettings, tgMessage, setTgMessage }) => {

@@ -1,3 +1,6 @@
+import Drawer from '../components/ui/Drawer';
+import PanelCard from './ui/PanelCard';
+import { ShieldCheck, Globe, Layers, Gauge, Network, Send } from 'lucide-react';
 import Switch from './ui/Switch';
 import SniScanner from './SniScanner';
 import React from 'react';
@@ -41,8 +44,8 @@ const descriptions: Record<ProfileKind, string> = {
   vless_xhttp_reality: 'XHTTP · Reality',
   vless_xhttp_tls: 'XHTTP · TLS через Nginx',
   hysteria2: 'QUIC · UDP · TLS',
-  awg: 'UDP-туннель AmneziaWG 3.1',
-  mtproto: 'TCP · единая ссылка · только Telegram',
+  awg: 'UDP',
+  mtproto: 'TCP · Telegram',
 };
 const modes: { value: XhttpMode; label: string }[] = [
   { value: 'auto', label: 'Автоматически' },
@@ -60,6 +63,7 @@ const ProtocolSettingsTab: React.FC = () => {
   const client = useQueryClient();
   const root = React.useRef<HTMLDivElement>(null);
   const [draft, setDraft] = React.useState<ProtocolSettings | null>(null);
+  const [filter,setFilter]=React.useState(0);const [editor,setEditor] = React.useState<string>();
   const [tab, setTab] = React.useState<SettingsTab>('reality');
   const [message, setMessage] = React.useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const query = useQuery<ProtocolSettings>({
@@ -138,15 +142,20 @@ const ProtocolSettingsTab: React.FC = () => {
   const isEnabled = (kind: ProfileKind) => value.profiles.find(profile => profile.kind === kind)?.enabled ?? false;
 
   return <div ref={root} id="protocol-settings-editor" data-unsaved-controlled className="protocol-workspace">
-    <section className="ui-card protocol-channels" aria-labelledby="protocol-channels-heading">
-      <header><h2 id="protocol-channels-heading">Каналы</h2><span>{value.profiles.filter(profile => profile.enabled).length} из {value.profiles.length} включены</span></header>
-      <div className="protocol-channel-list">{value.profiles.map(profile => <div key={profile.kind} className="protocol-channel-row">
-        <div><h3>{labels[profile.kind]}</h3><p>{descriptions[profile.kind]}</p></div>
-        <Switch label={`Включить ${labels[profile.kind]}`} checked={profile.enabled} disabled={save.isPending} onChange={checked => toggle(profile.kind, checked)} />
-      </div>)}</div>
-      <p className="protocol-channel-note">Изменения применяются после проверки.</p>
+    <section className="protocol-channels" aria-label="Каналы">
+      <div className="pfilters">{["Все","Включены","Выключены"].map((label,i)=><button key={i} aria-pressed={i===filter} onClick={()=>setFilter(i)}>{label} <b>{value.profiles.filter(p=>!i||p.enabled===(i===1)).length}</b></button>)}</div>{filter>0&&!value.profiles.some(p=>p.enabled===(filter===1))&&<p>Нет профилей с таким состоянием</p>}<div className="panel-grid">{value.profiles.filter(p=>!filter||p.enabled===(filter===1)).map(({kind, enabled}) => {
+        const target = kind.startsWith('vless_xhttp') ? 'xhttp' : kind==='mtproto' ? 'telegram' : kind==='vless_reality_tcp' ? 'reality' : 'udp';
+        const port = kind==='mtproto' || kind==='hysteria2' || kind==='vless_xhttp_reality' ? value.ports[kind] : null;
+        return <PanelCard key={kind} icon={({vless_reality_tcp:<ShieldCheck/>,vless_xhttp_reality:<Layers/>,vless_xhttp_tls:<Globe/>,hysteria2:<Gauge/>,awg:<Network/>,mtproto:<Send/>})[kind]} title={labels[kind]} subtitle={enabled?'Включён':'Выключен'}
+          control={<Switch label={`Включить ${labels[kind]}`} checked={enabled} disabled={save.isPending} onChange={checked => toggle(kind,checked)} />}
+          facts={[['Транспорт',descriptions[kind]],port?['Порт',port]:kind==='awg'?['Версия','3.1']:kind==='vless_xhttp_tls'?['Режим',value.modes[kind]]:['SNI',value.reality.server_name], kind==='mtproto' ? ['Домен',value.mtproto.domain] :
+            kind==='vless_xhttp_tls' || kind==='vless_xhttp_reality' ? ['Путь',value.paths[kind]] : kind==='awg'?['Профиль','AmneziaWG']:['Сервер',value.reality.server_address]]}
+          onConfigure={()=>{setTab(target); setEditor(labels[kind]);}}/>;
+      })}</div>
+      {dirty && !editor && <div className="pedit"><span>Есть несохранённые изменения</span><button className="ui-button ui-button-secondary" disabled={save.isPending} onClick={()=>{setDraft(null);setMessage(null);setPendingIdentityChange(null)}}>Отменить</button><button className="ui-button ui-button-primary" onClick={()=>setEditor('Протоколы')}>Проверить и применить</button></div>}
     </section>
 
+    <Drawer open={!!editor} title={'Настройки протоколов'} busy={save.isPending} onClose={()=>setEditor(undefined)}>
     <form className="ui-card protocol-editor" onSubmit={event => { event.preventDefault(); if (save.isPending || !dirty || pendingIdentityChange) return; setMessage(null); save.mutate({ ...value, confirm_link_identity_change: false }); }}>
       <div className="protocol-tabs" role="tablist" aria-label="Параметры подключения">{tabs.map((item, index) => <button key={item.key} type="button" role="tab" id={`protocol-tab-${item.key}`} aria-controls={`protocol-panel-${item.key}`} aria-selected={tab === item.key} tabIndex={tab === item.key ? 0 : -1} onClick={() => setTab(item.key)} onKeyDown={event => {
         const offset = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
@@ -207,14 +216,14 @@ const ProtocolSettingsTab: React.FC = () => {
           </>}
 
           {tab === 'udp' && <>
-            <p className="protocol-context">Параметры Hysteria 2 и AmneziaWG.</p>
+            <div className="udpgroup">
             <h3 className="protocol-subheading">Hysteria 2</h3>
             <div className="protocol-field-grid">
               <label className={label}>UDP-порт<input className={input} required type="number" min={1} max={65535} value={value.ports.hysteria2} onChange={event => update('ports', 'hysteria2', Number(event.target.value))} /></label>
               <div className="protocol-certificate"><span>TLS-сертификат</span><b>SNI: {value.reality.server_address}</b><p>Путь к сертификату задаётся установщиком сервера.</p></div>
             </div>
             {isEnabled('hysteria2') && <p className="protocol-inline-warning">Откройте UDP-порт {value.ports.hysteria2} в системном файрволе и панели хостинга.</p>}
-            <div className="protocol-field-section"><h3 className="protocol-subheading">AmneziaWG 3.1 <span>{isEnabled('awg') ? 'Включён' : 'Отключён'}</span></h3><p className="protocol-help">Сетевые параметры AWG настраиваются отдельно от Xray. Выключение AWG убирает его из новых профилей. Выход через выбранную ноду, резервирование и правила WARP применяются на сервере; менять конфигурацию клиента при смене ноды не нужно.</p></div>
+            </div><div className="udpgroup"><h3 className="protocol-subheading">AmneziaWG 3.1 <span>{isEnabled('awg') ? 'Включён' : 'Отключён'}</span></h3><p className="protocol-help">При отключении AmneziaWG исчезнет из новых профилей. При смене узла обновлять настройки клиента не нужно.</p></div>
           </>}
         </div>
       </fieldset>
@@ -225,7 +234,7 @@ const ProtocolSettingsTab: React.FC = () => {
         <button type="button" className="ui-button ui-button-secondary" disabled={save.isPending} onClick={() => { setPendingIdentityChange(null); setMessage(null); }}>Отмена</button>
       </div></div>}
       <footer className="protocol-editor-footer"><div><p className={dirty ? 'protocol-draft-state' : ''}>{dirty ? 'Есть неприменённые изменения' : 'Все изменения сохранены'}</p><small>Смена адреса, SNI или ключей потребует подтверждения.</small></div><button type="submit" className="ui-button ui-button-primary" disabled={save.isPending || !dirty || !!pendingIdentityChange}><Check size={16} />{save.isPending ? 'Проверка и применение…' : 'Проверить и применить'}</button></footer>
-    </form>
+    </form></Drawer>
   </div>;
 };
 

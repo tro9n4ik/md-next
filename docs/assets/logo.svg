@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" role="img" aria-labelledby="title desc">
-  <title id="title">MD-Next</title><desc id="desc">MD-Next — панель управления VPN</desc>
-  <defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#10b981"/><stop offset="1" stop-color="#047857"/></linearGradient></defs>
-  <rect width="760" height="220" rx="28" fill="#102d29"/>
-  <rect x="42" y="48" width="124" height="124" rx="32" fill="url(#g)"/>
-  <path d="M70 143V77l34 44 34-44v66" fill="none" stroke="white" stroke-width="11" stroke-linejoin="round"/>
-  <text x="203" y="115" fill="#f0fdf4" font-family="Segoe UI,Arial,sans-serif" font-size="58" font-weight="700">MD-Next</text>
-  <text x="207" y="155" fill="#a7f3d0" font-family="Segoe UI,Arial,sans-serif" font-size="19" letter-spacing="1">ВАШ VPN. ВАШ КОНТРОЛЬ.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 296 80" role="img" aria-label="MD-Next">
+  <rect width="296" height="80" rx="19" fill="#12242b"/>
+  <g transform="translate(8 8)"><rect width="64" height="64" rx="17" fill="#00785e"/>
+  <path d="M13 46V18l16 17" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M39 17h12v12M51 17 29 35" fill="none" stroke="#73ffcb" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="51" cy="45" r="4" fill="white"/>
+</g>
+  <text x="87" y="55" font-family="Arial,sans-serif" font-weight="700" font-size="44" fill="#ffffff">MD-Next</text>
 </svg>

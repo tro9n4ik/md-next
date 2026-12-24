@@ -1,3 +1,4 @@
+import { cityName, countryName } from '../utils/location';
 import { useConfirm } from '../contexts/ConfirmationContext';
 import Switch from '../components/ui/Switch';
 import React from 'react';
@@ -56,7 +57,7 @@ const ProfileAccessEditor: React.FC<{ data: AccessData; refresh: () => Promise<v
   </section>;
 };
 
-const SubscriptionEditor: React.FC<{ client: AccessData['client']; refresh: () => Promise<void> }> = ({ client, refresh }) => {
+export const SubscriptionEditor: React.FC<{ client: AccessData['client']; refresh: () => Promise<void> }> = ({ client, refresh }) => {
   const [values, setValues] = React.useState<SubscriptionValues>({ period: 'keep', date: '', quotaGB: client.monthly_traffic_limit ? String(client.monthly_traffic_limit / 1024 ** 3) : '', cdnQuotaGB: client.cdn_monthly_traffic_limit ? String(client.cdn_monthly_traffic_limit / 1024 ** 3) : '' });
   const [notice, setNotice] = React.useState('');
   const mutation = useMutation({
@@ -67,12 +68,13 @@ const SubscriptionEditor: React.FC<{ client: AccessData['client']; refresh: () =
     onSuccess: async () => { setNotice('Условия подписки сохранены'); setValues({ ...values, period: 'keep' }); await refresh(); },
     onError: (error: Error) => setNotice(error.message),
   });
-  return <section className="ui-card ui-panel">
-    <h2 className="ui-card-title">Срок и трафик</h2><p className="access-card-description">Выберите срок подписки и месячные лимиты для клиента.</p>
+  return <section className="ui-card ui-panel subscription-editor">
+    <h2 className="ui-card-title">Срок и трафик</h2>
+    <p className="access-card-description">Текущий срок · {formatSubscriptionDate(client.expires_at)}</p>
     <div className="access-conditions">
       <form onSubmit={event => { event.preventDefault(); setNotice(''); mutation.mutate(); }} className="space-y-3">
         <SubscriptionFields value={values} onChange={setValues} editing columns />
-        <div className="ui-actionbar"><span className="text-xs text-neutral-500">Общий лимит действует на всю подписку, отдельный — только на обход БС</span><button disabled={mutation.isPending} className="ui-button ui-button-primary">Сохранить условия</button></div>
+        <div className="subscription-save"><button disabled={mutation.isPending} className="ui-button ui-button-primary">{mutation.isPending ? 'Сохраняем…' : 'Сохранить условия'}</button></div>
         {notice && <p role="status" className="text-sm text-neutral-600">{notice}</p>}
       </form>
     </div>
@@ -174,14 +176,14 @@ const ClientAccessPage: React.FC = () => {
       <p className="text-sm">Последняя активность VPN · {data.last_seen_at ? new Date(data.last_seen_at).toLocaleString('ru') : 'Нет данных'}</p>
       {data.network ? <div className="rounded-lg border border-[var(--line)] p-3 text-sm">
         <strong>Последняя сеть VPN · Xray</strong>
-        <p>{[data.network.city, data.network.country, data.network.provider, data.network.asn && 'AS'+data.network.asn].filter(Boolean).join(' · ') || 'Нет данных о сети в базе GeoIP'}</p>
+        <p>{[cityName(data.network), countryName(data.network.country), data.network.provider, data.network.asn && 'AS'+data.network.asn].filter(Boolean).join(' · ') || 'Нет данных о сети в базе GeoIP'}</p>
         <time>{new Date(data.network.at*1000).toLocaleString('ru')}</time>
       </div> : <p className="text-sm">Сеть появится после подключения через Xray с публичного адреса.</p>}
       <h3 className="text-sm font-semibold">Обновления подписки за 30 дней</h3>
       <p className="text-xs text-[var(--muted)]"> Одинаковые приложения на одной платформе объединены. Город и оператор сети указаны приблизительно по адресу обновления · <a href="https://db-ip.com/" target="_blank" rel="noreferrer">DB-IP</a></p>
       {data.devices?.length ? data.devices.map(d => <div key={d.app + d.system} className="grid gap-1 border-t border-[var(--line)] pt-3 text-sm sm:grid-cols-3">
         <strong>{[d.app, d.system].filter(Boolean).join(' · ')}</strong>
-        <span>{[d.city, d.country, d.provider, d.asn && 'AS'+d.asn].filter(Boolean).join(' · ') || 'Нет геоданных'}</span>
+        <span>{[cityName(d), countryName(d.country), d.provider, d.asn && 'AS'+d.asn].filter(Boolean).join(' · ') || 'Нет геоданных'}</span>
         <span>{new Date(d.at*1000).toLocaleString('ru')}</span>
       </div>) : <p className="text-sm">Пока нет обновлений от распознанных приложений.</p>}
     </section>}

@@ -1,9 +1,10 @@
+import { cityName } from '../utils/location';
 import { useConfirm } from '../contexts/ConfirmationContext';
 import React, { useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
-import { Plus, Search, Trash2, Pause, Play, KeyRound, Users, Folder, FolderPlus, SlidersHorizontal, ArrowRight, RefreshCw, Network, ArrowDownWideNarrow } from 'lucide-react';
+import { Plus, Search, Trash2, Pause, Play, KeyRound, Users, SlidersHorizontal, ArrowRight, RefreshCw, ArrowDownWideNarrow, Radio, Clock, CirclePause, Copy, QrCode, CalendarPlus, Smartphone, Monitor, Globe2, CalendarDays, MapPin, ChevronDown } from 'lucide-react';
 import { useCurrentUser } from '../contexts/AuthContext';
 import { apiFetch } from '../utils/api';
 import { formatBytes, translateProfile } from '../utils/ru';
@@ -14,7 +15,11 @@ import { groupRequest } from '../utils/clientGroups';
 import type { ClientGroup, GroupSummary } from './ClientGroups';
 import { clientStatus, formatSubscriptionDate, subscriptionPayload } from '../utils/subscriptions';
 import { lastOnlineLabel } from '../utils/clientPresence';
-import { ExitNodeSelect, ExitRouteBadge } from './ClientExitRoute';
+import Drawer from './ui/Drawer';
+import CountryFlag from './ui/CountryFlag';
+import { QRCodeSVG } from 'qrcode.react';
+import { SubscriptionEditor } from '../pages/ClientAccessPage';
+import ClientExitRoute, { ExitNodeSelect } from './ClientExitRoute';
 import { useExitOptions } from '../utils/clientExit';
 import type { ExitRoute } from '../utils/clientExit';
 import type { ClientLimits, SubscriptionValues } from '../utils/subscriptions';
@@ -23,7 +28,7 @@ type Profile = { id: number; kind: string; is_enabled: boolean };
 type Client = ClientLimits & {
   id: number; name: string; phone?: string; email?: string; is_active: boolean;
   traffic_total: number; traffic_limit: number; traffic_up: number; traffic_down: number; profiles: Profile[];
-  network?: {city?: string; provider?: string; at:number} | null;
+  network?: {country?: string; city?: string; provider?: string; at:number} | null;
   connection_status: 'online' | 'offline' | 'unknown'; connected_protocols: string[];
   can_delete: boolean; can_pause: boolean; can_change_group: boolean;
   group_id: number | null; group: ClientGroup | null; last_seen_at: string | null;
@@ -54,13 +59,13 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
   }, [params, navigate]);
   const createModalOpen = useLocation().pathname === "/clients/new";
   const setCreateModalOpen = (open: boolean) => { if (open) navigate("/clients/new?" + params.toString()); };
-  const createOpen = createModalOpen || params.get('create') === '1';
   const setCreateOpen = (open: boolean) => {
     setCreateModalOpen(open);
     if (!open && params.has('create')) {
       const next = new URLSearchParams(params); next.delete('create'); setParams(next, { replace: true });
     }
   };
+  const [submitted,setSubmitted]=useState(false);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -72,6 +77,33 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
   const [groupEditor, setGroupEditor] = useState<ClientGroup | 'new' | null>(null);
   const q = params.get('q') || '';
   const status = params.get('status') || 'all';
+  const [panel, setPanel] = useState<{id:number; mode:'exit'|'renew'|'qr'} | null>(null);
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 3500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const [systems, setSystems] = useState<Record<number,string>>({});
+  const profiles = async (id: number) => {
+    const response = await apiFetch(`/api/v1/clients/${id}/profiles`);
+    if (!response.ok) throw new Error(await responseError(response, 'Нет доступа к подписке'));
+    const data = await response.json() as {subscription_url:string; devices?: {system:string; app:string}[]};
+    if (isAdmin) setSystems(prev => ({...prev,[id]:data.devices?.[0]?.system || 'Нет данных'}));
+    return data;
+  };
+  const qr = useQuery({
+    queryKey: ['cardProfiles', panel?.id], enabled: canIssue && panel?.mode === 'qr',
+    queryFn: () => profiles(panel!.id), retry: false, gcTime: 0,
+  });
+  const copy = async (id:number) => {
+    try {
+      const data = await profiles(id);
+      if (!data.subscription_url) throw new Error('Ссылка недоступна');
+      await navigator.clipboard.writeText(data.subscription_url);
+      setNotice('Ссылка скопирована');
+    } catch (e) { setNotice(e instanceof Error ? e.message : 'Не удалось скопировать ссылку'); }
+  };
   const sort = (params.get('sort') || 'created') as SortField;
   const order = params.get('order') || 'desc';
   const groupFilter = params.get('group') || '';
@@ -92,11 +124,11 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
     refetchInterval: 15000,
   });
   const clientsQuery = useQuery<Client[]>({
-    queryKey: ['clients', q, status, sort, order, groupFilter, exitFilter, isAdmin],
-    enabled: !createModalOpen,
+    queryKey: ['clients', '', 'all', sort, order, groupFilter, exitFilter, isAdmin],
+
     refetchInterval: 15000,
     queryFn: async () => {
-      const query = new URLSearchParams({ q, status, sort, order });
+      const query = new URLSearchParams({ status: 'all', sort, order });
       if (groupFilter) query.set('group_id', groupFilter);
       if (exitFilter) query.set('exit_node_id', exitFilter);
       const response = await apiFetch(`/api/v1/clients?${query}`);
@@ -121,7 +153,7 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
     },
     onSuccess: (result) => {
       // Закрываем форму до перехода, чтобы снять защиту несохранённых изменений.
-      flushSync(() => setCreateOpen(false));
+      flushSync(() => setSubmitted(true));
       setName(''); setPhone(''); setEmail(''); setError(''); setNewGroupId(null);
       setNewExitId(null);
       setSubscription({ period: 'month', date: '', quotaGB: '', cdnQuotaGB: '' });
@@ -157,15 +189,37 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
     if (value) next.set(key, value); else next.delete(key);
     setParams(next);
   };
-  const setSort = (field: SortField) => {
-    const nextOrder = sort === field && order === 'asc' ? 'desc' : 'asc';
-    const next = new URLSearchParams(params); next.set('sort', field); next.set('order', nextOrder); setParams(next);
+  const now = clientsQuery.dataUpdatedAt;
+  const days = (c:Client) => c.expires_at ? Math.ceil((Date.parse(c.expires_at) - now)/86400000) : Infinity;
+  const matches = (c:Client, key:string) => {
+    switch (key) {
+      case 'online': return c.is_active && c.access_allowed && c.connection_status === 'online';
+      case 'expiring': return days(c) > 0 && days(c) <= 7;
+      case 'disabled': return !c.is_active;
+      case 'active': return c.is_active && c.access_allowed;
+      default: return true;
+    }
   };
-  const sortButton = (label: string, field: SortField) => <button onClick={() => setSort(field)}>{label}{sort === field ? (order === 'asc' ? ' ↑' : ' ↓') : ''}</button>;
-  const selectedGroup = groups.data?.groups.find(item => String(item.id) === groupFilter);
-  const rows = clientsQuery.data || [];
-
-  if (createModalOpen && canIssue) return <div className="new-client-page"><button className="ui-button ui-button-secondary" onClick={() => navigate("/clients")}>← К списку клиентов</button><header className="dashboard-heading"><div><div className="dashboard-eyebrow">ЛЮДИ И ПОДКЛЮЧЕНИЯ</div><h1>Новый клиент</h1><p>Подписка, доступ и параметры подключения</p></div></header>      <form id="new-client-drawer" data-editable onSubmit={event => { event.preventDefault(); setError(''); createMutation.mutate(); }} className="client-editor-form ui-card new-client-form">
+  const clients = clientsQuery.data || [];
+  const filtered = clients.filter(c => !q || [c.name,c.id,c.phone,c.email,c.network?.city,cityName(c.network),c.network?.provider].join(' ').toLowerCase().includes(q.toLowerCase()));
+  const rows = filtered.filter(c => matches(c,status));
+  const selectedId = Number(params.get('selected'));
+  const selectClient = (id:number) => {
+    const next = new URLSearchParams(params);
+    next.set('selected', String(id));
+    setParams(next, {replace:true});
+  };
+  const selected = rows.find(row => row.id === selectedId) ?? rows.find(row => String(row.id) === q) ?? rows[0];
+  const stats = [['all','Все клиенты',Users],['online','Онлайн',Radio],['expiring','Истекают за 7 дней',Clock],['disabled','На паузе',CirclePause]] as const;
+  const client = clients.find(c => c.id === panel?.id);
+  const refresh = async () => {
+    refreshClients();
+    await queryClient.invalidateQueries({queryKey:['clientProfiles',client?.id]});
+  };
+  const creation = createModalOpen && canIssue && !submitted && <Drawer title="Добавить клиента"
+    dirty={!!(name || phone || email || newExitId !== null || newGroupId !== null || subscription.period!=='month' || subscription.quotaGB || subscription.cdnQuotaGB || subscription.date)} busy={createMutation.isPending}
+    onClose={()=>navigate('/clients?'+params.toString(),{replace:true})}>
+      <form id="new-client-drawer" data-editable onSubmit={event => { event.preventDefault(); setError(''); createMutation.mutate(); }} className="client-editor-form ui-card new-client-form">
         <p className="client-form-hint">Создадим подписку и профили всех включённых протоколов.</p>
         {error && <div role="alert" className="client-form-error">{error}</div>}
         <label>Имя клиента<input autoFocus required maxLength={64} value={name} onChange={event => setName(event.target.value)} placeholder="Имя или название" /></label>
@@ -176,86 +230,140 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
         <div className="client-subscription-fields"><h3>Условия подписки</h3><SubscriptionFields value={subscription} onChange={setSubscription} /></div>
         <button disabled={createMutation.isPending || groups.isLoading || groups.isError} className="ui-button ui-button-primary">{createMutation.isPending ? 'Создаём…' : 'Создать клиента'}<ArrowRight size={16} /></button>
       </form>
-</div>;
+    </Drawer>;
 
   return <div className="clients-workspace">
-    <header className="dashboard-heading"><div><div className="dashboard-eyebrow">ЛЮДИ И ПОДКЛЮЧЕНИЯ</div><h1>Клиенты</h1><p>{description}</p></div><div className="page-actions">
-      {isAdmin && <button className="ui-button ui-button-secondary" onClick={() => setGroupEditor('new')}><FolderPlus size={17} />Новая группа</button>}
-      {canIssue && <button onClick={() => { setError(''); setNewGroupId(null); setCreateOpen(true); }} className="ui-button ui-button-primary"><Plus size={17} />Добавить клиента</button>}
-    </div></header>
-
-    <nav className="client-groups" aria-label="Группы клиентов">
-      <button className={`client-group-card ${!groupFilter ? 'selected' : ''}`} aria-pressed={!groupFilter} onClick={() => setFilter('group', '')}><span className="client-group-icon"><Users size={19} /></span><span>Все клиенты<b>{groups.data?.total ?? '—'}</b></span></button>
-      {groups.data?.groups.map(group => <div key={group.id} className={`client-group-card group-${group.color} ${groupFilter === String(group.id) ? 'selected' : ''}`}>
-        <button className="client-group-select" aria-pressed={groupFilter === String(group.id)} onClick={() => setFilter('group', String(group.id))}><span className="client-group-icon"><Folder size={19} /></span><span>{group.name}<b>{group.count}</b></span></button>
-        {isAdmin && <button className="client-group-edit" title={`Настроить группу ${group.name}`} aria-label={`Настроить группу ${group.name}`} onClick={() => setGroupEditor(group)}><SlidersHorizontal size={15} /></button>}
-      </div>)}
-      <button className={`client-group-card group-slate ${groupFilter === '0' ? 'selected' : ''}`} aria-pressed={groupFilter === '0'} onClick={() => setFilter('group', '0')}><span className="client-group-icon"><Folder size={19} /></span><span>Без группы<b>{groups.data?.ungrouped_count ?? '—'}</b></span></button>
-    </nav>
-    {groups.isError && <div role="alert" className="client-form-error">Не удалось загрузить группы. <button onClick={() => groups.refetch()}>Повторить</button></div>}
-    {groupEditor && isAdmin && <GroupEditor group={groupEditor === 'new' ? null : groupEditor} onClose={() => setGroupEditor(null)} />}
-
-
-
-    <section className="ui-card client-list-card">
-      <div className="client-list-heading"><div><h2>{selectedGroup?.name || (groupFilter === '0' ? 'Без группы' : groupFilter ? 'Группа' : 'Все клиенты')}<span>{clientsQuery.data ? rows.length : '…'}</span></h2><p>Управляйте подписками и доступом в одном месте</p></div><button className="client-refresh" title="Обновить список" aria-label="Обновить список" disabled={clientsQuery.isFetching} onClick={() => { void clientsQuery.refetch(); void groups.refetch(); }}><RefreshCw size={17} className={clientsQuery.isFetching ? 'animate-spin' : ''} /></button></div>
-      <div className="client-toolbar">
-        <div className="client-status-tabs" aria-label="Фильтр по доступу">
-          {([['all', 'Все'], ['active', 'Доступ разрешён'], ['disabled', 'Доступ закрыт']] as const).map(([value, label]) => <button key={value} aria-pressed={status === value} onClick={() => setFilter('status', value)} className={status === value ? 'selected' : ''}>{label}</button>)}
-        </div>
-        {isAdmin && exits.data && <label className="client-exit-filter"><Network size={15} /><select aria-label="Фильтр по выходу" value={exitFilter} onChange={event => setFilter('exit', event.target.value)}><option value="">Все выходы</option><option value="0">Общий маршрут</option>{exits.data.nodes.map(node => <option key={node.id} value={node.id}>{node.name} · закреплено: {node.assigned_clients ?? 0}</option>)}</select></label>}
-        <button type="button" className="ui-button ui-button-secondary" aria-pressed={sort === 'online'} onClick={() => {
-          const next = new URLSearchParams(params);
-          next.set('sort', sort === 'online' ? 'created' : 'online');
-          next.set('order', 'desc');
-          setParams(next);
-        }}><ArrowDownWideNarrow size={17} />Сначала онлайн</button>
-        <label className="client-search"><Search size={17} /><input aria-label="Поиск клиентов" value={search} onChange={event => setSearch(event.target.value)} placeholder="Имя, телефон или почта" /></label>
+    {creation}
+    <div className="people">
+      <div className="flex heading"><h1>Клиенты</h1>
+        {canIssue && <button className="primary" onClick={() => {setError(''); setSubmitted(false); setNewGroupId(null); setCreateOpen(true);}}><Plus />Добавить клиента</button>}
       </div>
-      {error && !createOpen && <div role="alert" className="client-form-error mx-5 my-3">{error}</div>}
-      {clientsQuery.isError && <div role="alert" className="client-form-error mx-5 my-3">Не удалось загрузить клиентов. <button onClick={() => clientsQuery.refetch()}>Повторить</button></div>}
-      <div className="client-table-scroll"><table className="client-table"><thead><tr>
-        <th aria-sort={sort === 'name' ? order === 'asc' ? 'ascending' : 'descending' : 'none'}>{sortButton('Клиент', 'name')}</th>
-        <th aria-sort={sort === 'status' ? order === 'asc' ? 'ascending' : 'descending' : 'none'}>{sortButton('Активность и доступ', 'status')}</th>
-        <th aria-sort={sort === 'traffic' ? order === 'asc' ? 'ascending' : 'descending' : 'none'}>{sortButton('Трафик', 'traffic')}</th>
-        <th aria-sort={sort === 'protocol' ? order === 'asc' ? 'ascending' : 'descending' : 'none'}>{sortButton('Протоколы', 'protocol')}</th><th className="client-actions-heading">Действия</th>
-      </tr></thead><tbody>
-        {rows.map(client => <tr key={client.id}>
-          <td data-label="Клиент"><div className="client-identity"><span className={`client-avatar group-${client.group?.color || 'slate'}`}>{client.name.charAt(0).toUpperCase()}</span><div><b>{client.name}</b><span className="client-contact">{client.email || client.phone || `ID ${client.id}`}</span></div></div>
-            <div className={`client-group-badge group-${client.group?.color || 'slate'}`}><i />{(isAdmin || (canIssue && client.can_change_group)) ? <select aria-label={`Группа клиента ${client.name}`} value={client.group_id ?? ''} disabled={assignGroup.isPending || groups.isError || groups.isLoading} onChange={event => { setError(''); assignGroup.mutate({ id: client.id, groupId: event.target.value }); }}><option value="">Без группы</option>{groups.data?.groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select> : <span>{client.group?.name || 'Без группы'}</span>}</div>
-            {isAdmin && <div className="client-route-cell"><button type="button" aria-label={`Изменить выход клиента ${client.name}`} onClick={() => navigate(`/clients/${client.id}/access`)}><ExitRouteBadge route={client.exit_route} /></button></div>}
-          </td>
-          <td data-label="Активность и доступ"><span className={`client-presence ${client.connection_status === 'online' ? 'is-online' : ''}`}><i />{client.connection_status === 'online' ? 'Онлайн' : client.connection_status === 'unknown' ? 'Нет данных' : client.last_seen_at ? 'Был онлайн' : 'Офлайн'}</span>
-            <p className="client-last-seen">{client.last_seen_at ? <time dateTime={client.last_seen_at}>{lastOnlineLabel(client.last_seen_at)}</time> : 'Активность ещё не зафиксирована'}</p>
-            {client.network && (client.network.city || client.network.provider) && <p className="client-last-seen">
-              VPN · {[client.network.city,client.network.provider].filter(Boolean).join(' · ')} · {new Date(client.network.at*1000).toLocaleString('ru')}
-            </p>}
-            <span className={`client-access ${!client.is_active || !client.access_allowed ? 'is-blocked' : ''}`}>{!client.is_active ? 'Приостановлен' : client.access_allowed ? 'Доступ разрешён' : clientStatus(client.blocked_reason)}</span>
-            <p className="client-expiry">{client.expires_at ? 'До ' : ''}{formatSubscriptionDate(client.expires_at)}</p>
-          </td>
-          <td data-label="Трафик"><div className="client-traffic-value"><b>{formatTraffic(client.monthly_traffic_used)}</b><span> / {client.monthly_traffic_limit > 0 ? formatTraffic(client.monthly_traffic_limit) : '∞'}</span></div>
-            {client.monthly_traffic_limit > 0 && <progress className="client-quota" aria-label={`Использованный месячный трафик ${client.name}`} max={client.monthly_traffic_limit} value={Math.min(client.monthly_traffic_used, client.monthly_traffic_limit)} />}
-            <p className="client-traffic-detail">Обход БС: {formatTraffic(client.cdn_monthly_traffic_used)} / {client.cdn_monthly_traffic_limit > 0 ? formatTraffic(client.cdn_monthly_traffic_limit) : '∞'}{client.cdn_quota_exhausted && <span className="text-amber-700"> · лимит исчерпан</span>}</p>
-            <p className="client-traffic-detail">Всего: {formatTraffic(client.traffic_total)}</p><p className="client-traffic-detail">Обновление: {formatSubscriptionDate(client.traffic_period_end)}</p>
-          </td>
-          <td data-label="Протоколы"><div className="client-protocols">{client.profiles.filter(profile => profile.is_enabled).map(profile => {
-            const isActive = client.connection_status === 'online' && client.connected_protocols?.includes(profile.kind);
-            return <span key={profile.id} className={isActive ? 'is-active' : undefined} title={isActive ? 'Была передача трафика за последние 3 минуты' : undefined}>
-              {isActive && <i aria-hidden="true" />}{translateProfile(profile.kind)}
-              {isActive && <span className="sr-only"> — была передача трафика за последние 3 минуты</span>}
-            </span>;
-          })}</div></td>
-          <td data-label="Действия"><div className="client-row-actions">
-            {canIssue && <button onClick={() => navigate(`/clients/${client.id}/access`)} title={isAdmin ? 'Настроить доступ' : 'Выдать подключение'} aria-label={isAdmin ? 'Настроить доступ' : 'Выдать подключение'} className="ui-button ui-button-secondary"><KeyRound size={16} /></button>}
-            {(isAdmin || (user.can_pause_subscriptions && client.can_pause)) && <button disabled={pauseMutation.isPending} onClick={async () => { setError(''); if (await confirm({ title: client.is_active ? 'Приостановить доступ?' : 'Возобновить доступ?', description: client.is_active ? `Доступ клиента «${client.name}» будет приостановлен. Профили и ссылки сохранятся.` : `Доступ клиента «${client.name}» будет возобновлён. Срок и лимиты подписки сохранятся.`, confirmText: client.is_active ? 'Приостановить' : 'Возобновить', tone: client.is_active ? 'warning' : 'default' })) pauseMutation.mutate(client); }} title={client.is_active ? 'Приостановить' : 'Возобновить'} aria-label={client.is_active ? 'Приостановить' : 'Возобновить'} className="ui-button ui-button-secondary">{client.is_active ? <Pause size={16} /> : <Play size={16} />}</button>}
-            {(isAdmin || (user.can_delete_subscriptions && client.can_delete)) && <button disabled={deleteMutation.isPending} title="Удалить клиента" aria-label={`Удалить клиента ${client.name}`} onClick={async () => { if (await confirm({ title: 'Удалить клиента?', description: `Клиент «${client.name}» и его профили будут удалены. Это действие нельзя отменить.`, confirmText: 'Удалить клиента', tone: 'danger' })) deleteMutation.mutate(client.id); }} className="ui-button client-delete-action"><Trash2 size={16} /></button>}
-          </div></td>
-        </tr>)}
-        {clientsQuery.isLoading && <tr><td colSpan={5} className="client-list-empty">Загрузка клиентов…</td></tr>}
-        {!clientsQuery.isLoading && !clientsQuery.isError && !rows.length && <tr><td colSpan={5} className="client-list-empty"><Users size={30} /><b>Клиенты не найдены</b><span>{q || status !== 'all' ? 'Попробуйте изменить поиск или фильтр.' : groupFilter ? 'Добавьте клиента в эту группу или выберите другую.' : 'Создайте первую подписку, чтобы начать работу.'}</span></td></tr>}
-      </tbody></table></div>
-      <footer className="client-list-footer"><span>Онлайн — трафик за последние 3 минуты. Проверка раз в минуту.</span><span>Время активности — по часовому поясу устройства</span></footer>
-    </section>
+      {!isAdmin && <p>{description}</p>}
+      <nav className="summary" aria-label="Статус клиентов">
+        {stats.map(([key,label,Icon]) => <button key={key} aria-pressed={status===key} onClick={() => setFilter('status',status===key ? '' : key)}>
+          <i><Icon /></i>{label}<b>{clientsQuery.data ? filtered.filter(c=>matches(c,key)).length : '…'}</b>
+        </button>)}
+      </nav>
+      <div className="tools">
+        <label><Search /><input aria-label="Поиск клиентов" placeholder="Имя, номер, город или оператор" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+        <select aria-label="Группа" value={groupFilter} onChange={e=>{
+          const v=e.target.value;
+          if(v==='new') setGroupEditor('new');
+          else if(v==='edit') setGroupEditor(groups.data?.groups.find(g=>String(g.id)===groupFilter) || null);
+          else setFilter('group',v);
+        }}>
+          <option value="">Все группы</option><option value="0">Без группы</option>
+          {groups.data?.groups.map(g=><option key={g.id} value={g.id}>{g.name} · {g.count}</option>)}
+          {isAdmin && <option value="new">+ Новая группа</option>}
+          {isAdmin && Number(groupFilter)>0 && <option value="edit">Настроить группу</option>}
+        </select>
+        {isAdmin && <select aria-label="Фильтр по выходу" value={exitFilter} onChange={e=>setFilter('exit',e.target.value)}>
+          <option value="">Все узлы</option><option value="0">Общий маршрут</option>
+          {exits.data?.nodes.map(n=><option key={n.id} value={n.id}>{n.name} · {n.assigned_clients ?? 0}</option>)}
+        </select>}
+        <label><ArrowDownWideNarrow /><select aria-label="Сортировка" value={sort+':'+order} onChange={e=>{
+          const [field,direction]=e.target.value.split(':');
+          const next=new URLSearchParams(params); next.set('sort',field); next.set('order',direction); setParams(next);
+        }}>
+          <option value="created:desc">Сначала новые</option><option value="created:asc">Сначала старые</option>
+          <option value="online:desc">Сначала онлайн</option>
+          {Object.entries({name:'Имя',status:'Доступ',traffic:'Трафик',protocol:'Протокол'}).map(([field,label])=>
+            <React.Fragment key={field}><option value={field+':asc'}>{label} ↑</option><option value={field+':desc'}>{label} ↓</option></React.Fragment>)}
+        </select></label>
+      </div>
+      {groups.isError && <button onClick={()=>groups.refetch()}>Повторить загрузку групп</button>}
+      {error && <p role="alert">{error}</p>}
+      {clientsQuery.isError && <button onClick={()=>clientsQuery.refetch()}>Повторить загрузку клиентов</button>}
+      {clientsQuery.isLoading && <p>Загрузка клиентов…</p>}
+      {clientsQuery.data && !rows.length && <p>Клиенты не найдены</p>}
+      <div className="cards flow-directory">
+        {selected && <section className="flow-list" aria-label="Список клиентов">
+          <div className="flow-row"><span>Клиент</span><span>Статус</span><span className="volume">За месяц</span><span>Осталось</span></div>
+          {rows.map(row => {
+            const remaining = days(row);
+            const online = row.is_active && row.access_allowed && row.connection_status === 'online';
+            return <button type="button" className="flow-row" key={row.id}
+              aria-pressed={selected.id === row.id} onClick={() => selectClient(row.id)}>
+              <span><strong>{row.name}</strong><small>№ {row.id} · {row.group?.name || 'Без группы'}</small></span>
+              <span className={online ? 'online' : ''}>{!row.is_active ? 'Пауза' : !row.access_allowed ? 'Нет доступа' : online ? 'Онлайн' : 'Офлайн'}</span>
+              <span className="volume">{formatBytes(row.monthly_traffic_used)}</span>
+              <span className={remaining <= 7 ? 'warn' : ''}>{!row.expires_at ? '∞' : remaining <= 0 ? 'Истекла' : remaining + ' дн.'}</span>
+            </button>;
+          })}
+        </section>}
+        {selected && (() => {
+          const client = selected;
+          const online=client.connection_status==='online';
+          const remaining=days(client);
+          const ratio=client.monthly_traffic_limit>0 ? Math.min(100,100*client.monthly_traffic_used/client.monthly_traffic_limit) : 0;
+          const protocols=client.profiles.filter(p=>p.is_enabled).map(p=>translateProfile(p.kind));
+          const route=client.exit_route;
+          const geo=[cityName(client.network),client.network?.provider].filter(Boolean).join(' · ');
+          const device=systems[client.id] || queryClient.getQueryData<{devices?:{system:string}[]}>(['clientProfiles',client.id])?.devices?.[0]?.system;
+          const Device=device && /windows|linux|mac/i.test(device) ? Monitor : Smartphone;
+          return <article className="person" key={client.id} aria-label={client.name}>
+            <div className="flex top">
+              <i className={'avatar a'+(client.id%3)}>{client.name.trim().split(/\s+/).slice(0,2).map(w=>w.charAt(0)).join('').toUpperCase()}</i>
+              <div className="name"><h2>{client.name}</h2><div className="flex"><small>№ {client.id}</small>
+                <label className="pick">{(isAdmin || (canIssue && client.can_change_group)) ? <><select aria-label={`Группа клиента ${client.name}`} value={client.group_id ?? ''} disabled={assignGroup.isPending || groups.isError || groups.isLoading} onChange={event => { setError(''); assignGroup.mutate({ id: client.id, groupId: event.target.value }); }}><option value="">Без группы</option>{groups.data?.groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select>{client.group?.name || "Без группы"}<ChevronDown /></> : <span>{client.group?.name || 'Без группы'}</span>}</label>
+              </div></div>
+              <details className="settings-menu" name="client-menu" onKeyDown={e=>{if(e.key==='Escape') e.currentTarget.open=false;}}><summary aria-label={'Настройки клиента '+client.name}><SlidersHorizontal /></summary><div className="space-y-4">
+        <p>{client.email || client.phone || '№ '+client.id}</p>
+        <p>Всего трафика · {formatTraffic(client.traffic_total)}</p>
+        <p>Обход БС · {formatTraffic(client.cdn_monthly_traffic_used)} / {client.cdn_monthly_traffic_limit ? formatTraffic(client.cdn_monthly_traffic_limit) : '∞'}</p>
+        <p>Обновление лимита · {formatSubscriptionDate(client.traffic_period_end)}</p>
+        <p>{client.profiles.filter(p=>p.is_enabled).map(p=>translateProfile(p.kind)).join(' · ')}</p>
+        {canIssue && <button onClick={() => navigate(`/clients/${client.id}/access`)} title={isAdmin ? 'Настроить доступ' : 'Выдать подключение'} aria-label={isAdmin ? 'Настроить доступ' : 'Выдать подключение'} className="ui-button ui-button-secondary grow"><KeyRound size={16} />{isAdmin ? 'Настроить доступ' : 'Выдать подключение'}</button>}
+        {(isAdmin || (user.can_delete_subscriptions && client.can_delete)) && <button disabled={deleteMutation.isPending} title="Удалить клиента" aria-label={`Удалить клиента ${client.name}`} onClick={async () => { if (await confirm({ title: 'Удалить клиента?', description: `Клиент «${client.name}» и его профили будут удалены. Это действие нельзя отменить.`, confirmText: 'Удалить клиента', tone: 'danger' })) { setPanel(null); deleteMutation.mutate(client.id); } }} className="ui-button client-delete-action"><Trash2 size={16} />Удалить клиента</button>}
+      </div></details>
+            </div>
+            <div className="flex activity">
+              <span className={!client.is_active || !client.access_allowed ? 'warn' : online ? 'online' : ''}><b/>
+                {!client.is_active ? 'Пауза' : !client.access_allowed ? clientStatus(client.blocked_reason) : online ? 'Онлайн' : client.last_seen_at ? lastOnlineLabel(client.last_seen_at).replace('Был онлайн ','') : 'Нет активности'}
+              </span>
+              <span title={protocols.join(', ')}>{client.connected_protocols?.length && online ? translateProfile(client.connected_protocols[0]) : protocols[0] || '—'}{protocols.length>1 && ' +'+(protocols.length-1)}</span>
+            </div>
+            <div className="flex line"><Device />{device || (isAdmin
+              ? <button className="pick" onClick={()=>profiles(client.id).catch(()=>setNotice('Не удалось получить устройство'))}>Устройство</button>
+              : 'Нет данных')}<span className="geo" title={client.network?.at ? new Date(client.network.at*1000).toLocaleString('ru') : undefined}><MapPin />{geo || 'Сеть неизвестна'}</span></div>
+            {isAdmin && <div className="flex line"><Globe2 />Узел выхода
+              <button className={'pick right '+(route && !['healthy','direct'].includes(route.status) ? 'warn' : '')} aria-label={'Изменить выход клиента '+client.name} onClick={()=>setPanel({id:client.id,mode:'exit'})}>
+                {route?.mode==='node' && <span className="sr-only">Своя нода</span>}
+                {route?.node?.country_code && <CountryFlag code={route.node.country_code}/>}
+                {route?.mode==='node' ? route.node?.name || 'Недоступен' : route?.status==='direct' ? 'Напрямую' : 'Автовыбор'}<ChevronDown />
+              </button>
+            </div>}
+            <div className="flex line"><CalendarDays />Подписка
+              <span className={'right '+(remaining<=7?'warn':'')}>{remaining>0 && remaining<=7 && 'Осталось '+remaining+' дн. · '}{client.expires_at ? 'до '+new Date(client.expires_at).toLocaleDateString('ru',{dateStyle:'medium'}) : 'Бессрочно'}</span>
+            </div>
+            <div className="quota"><div className="flex">Трафик за месяц<span className="right"><strong>{formatTraffic(client.monthly_traffic_used)}</strong> / {client.monthly_traffic_limit ? formatTraffic(client.monthly_traffic_limit) : '∞'}</span></div>
+              <div className="track"><div className={ratio>=80?'high':''} style={{width:ratio+'%'}} /></div>
+              {client.cdn_quota_exhausted && <span className="warn">Лимит обхода БС исчерпан</span>}
+            </div>
+            <footer>
+              {canIssue && <><button onClick={()=>copy(client.id)}><Copy />Ссылка</button>
+              <button aria-label={'QR-код '+client.name} onClick={()=>setPanel({id:client.id,mode:'qr'})}><QrCode /></button></>}
+              {isAdmin && <button onClick={()=>setPanel({id:client.id,mode:'renew'})}><CalendarPlus />Продлить</button>}
+              {(isAdmin || (user.can_pause_subscriptions && client.can_pause)) && <button disabled={pauseMutation.isPending} onClick={async () => { setError(''); if (await confirm({ title: client.is_active ? 'Приостановить доступ?' : 'Возобновить доступ?', description: client.is_active ? `Доступ клиента «${client.name}» будет приостановлен. Профили и ссылки сохранятся.` : `Доступ клиента «${client.name}» будет возобновлён. Срок и лимиты подписки сохранятся.`, confirmText: client.is_active ? 'Приостановить' : 'Возобновить', tone: client.is_active ? 'warning' : 'default' })) pauseMutation.mutate(client); }} title={client.is_active ? 'Приостановить' : 'Возобновить'} aria-label={client.is_active ? 'Приостановить' : 'Возобновить'} >{client.is_active ? <Pause size={16} /> : <Play size={16} />}</button>}
+            </footer>
+
+          </article>;
+        })()}
+      </div>
+      <div className="flex mt-4"><small>Онлайн — трафик за последние 3 минуты</small>
+        <button className="right" aria-label="Обновить список" onClick={refreshClients}><RefreshCw /></button>
+      </div>
+      {notice && <div role="status">{notice}</div>}
+    </div>
+    {groupEditor && isAdmin && <GroupEditor group={groupEditor === 'new' ? null : groupEditor} onClose={() => setGroupEditor(null)} />}
+    {client && panel && <Drawer title={client.name} onClose={()=>setPanel(null)}>
+      {panel.mode==='renew' && isAdmin && <SubscriptionEditor client={client} refresh={refresh}/>}
+      {panel.mode==='exit' && isAdmin && <ClientExitRoute clientId={client.id} clientName={client.name}/>}
+      {panel.mode==='qr' && canIssue && <div className="grid justify-items-center gap-4">
+        {qr.data?.subscription_url ? <><div className="bg-white p-4 rounded-xl"><QRCodeSVG value={qr.data.subscription_url} size={220}/></div>
+        <button className="ui-button ui-button-secondary" onClick={()=>copy(client.id)}>Копировать ссылку</button></> : qr.isPending ? 'Загрузка…' : 'Не удалось получить ссылку'}
+      </div>}
+    </Drawer>}
   </div>;
 };
 

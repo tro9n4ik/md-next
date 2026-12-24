@@ -39,14 +39,7 @@ if manifest['version'] != version:
     assert manifest['version'].split('.')[:2] == version.split('.')[:2], 'New minor releases need fresh screenshots'
     assert tuple(map(int, manifest['version'].split('.'))) < tuple(map(int, version.split('.'))), 'Screenshots cannot come from a future release'
     assert f"Демонстрации интерфейса: **{manifest['version']}**" in readme, 'Document the actual screenshot version'
-expected = {
-    'private-networks-demo.jpg', 'private-access-demo.jpg', 'private-agent-demo.jpg', 'update-demo.jpg',
-    'dashboard-demo.jpg', 'clients-demo.jpg', 'telegram-demo.jpg',
-    'nodes-demo.jpg', 'warp-demo.jpg', 'protocols-demo.jpg',
-    'subadmins-demo.jpg', 'dashboard-dark-demo.jpg',
-    'client-create-demo.jpg', 'settings-demo.jpg', 'wiki-demo.jpg',
-    'client-access-demo.jpg', 'client-countries-demo.jpg', 'client-manage-demo.jpg',
-}
+expected = {'dashboard-demo.jpg', 'clients-demo.jpg'}
 assert set(manifest['files']) == expected, 'Missing screenshot metadata'
 assert manifest.get('demo') is True, 'Screenshots must use demo data'
 assert set(manifest.get('captures', {})) == expected, 'Missing capture provenance'

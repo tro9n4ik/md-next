@@ -1,18 +1,20 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { Activity, ArrowDown, ArrowDownUp, ArrowRight, CircleAlert, Cpu, Globe, Plus, RefreshCw, Server, Users } from 'lucide-react';
+import { Activity, ChevronRight, ArrowRight, CircleAlert, Cpu, Cloud, Route, Stethoscope, ScrollText, Globe, Plus, RefreshCw, Server, Users } from 'lucide-react';
+
 import TrafficHistory from '../components/TrafficHistory';
 import { trafficUrl, trafficKey, type TrafficSummary } from '../utils/traffic';
-import DashboardBottom from '../components/DashboardBottom';
+import Drawer from '../components/ui/Drawer';
+import DashboardBottom, { DashboardServices } from '../components/DashboardBottom';
 import { apiFetch } from '../utils/api';
 import { panelPolling, panelPollNotice } from '../utils/panelPolling';
 import { formatBytes, formatNumber, formatSpeed, translateStatus } from '../utils/ru';
 
 type Stats = { cpu_percent: number; memory: { used: number; total: number }; disk: { used: number; total: number }; uptime: number; net_speed: { rx_bytes_per_sec: number; tx_bytes_per_sec: number } };
-type Client = { id: number; connection_status: string; is_active: boolean; expires_at: string | null };
-type Node = { id: number; is_enabled: boolean; is_active: boolean; status: string };
-type RouteNode = { name: string; ping_ms: number; status: string };
+type Client = { name: string; access_allowed: boolean; id: number; connection_status: string; is_active: boolean; expires_at: string | null };
+type Node = { name: string; ping_ms: number | null; protocol?: string; id: number; is_enabled: boolean; is_active: boolean; status: string };
+type RouteNode = { id: number; name: string; ping_ms: number; status: string };
 type Route = { server: { hostname: string }; active_node: RouteNode | null; next_candidate: RouteNode | null; failover_mode: string };
 type Sample = { time: number; rx: number; tx: number };
 async function get<T>(url: string): Promise<T> {
@@ -40,6 +42,7 @@ function TrafficChart({ samples }: { samples: Sample[] }) {
 }
 
 export default function DashboardPage() {
+
   const queryClient = useQueryClient();
   const stats = useQuery({ queryKey: ['systemStats'], queryFn: () => get<Stats>('/api/v1/system/stats'), refetchInterval: 5000 });
   const traffic = useQuery({ queryKey: trafficKey, queryFn: () => get<TrafficSummary>(trafficUrl), refetchInterval: 30000 });
@@ -58,33 +61,76 @@ export default function DashboardPage() {
   }), [queryClient]);
   const queries = [stats, traffic, clients, nodes, route];
   const refreshing = queries.some(query => query.isFetching);
-  const expiring = clients.data?.filter(client => client.is_active && client.expires_at && Date.parse(client.expires_at) > clients.dataUpdatedAt && Date.parse(client.expires_at) <= clients.dataUpdatedAt + 3 * 86400000).length || 0;
+  const expiring = (clients.data ?? []).filter(client => client.expires_at &&
+    Date.parse(client.expires_at) > clients.dataUpdatedAt &&
+    Date.parse(client.expires_at) <= clients.dataUpdatedAt + 7 * 86400000)
+    .sort((a,b) => Date.parse(a.expires_at!) - Date.parse(b.expires_at!));
   const available = nodes.data?.filter(node => node.is_enabled && node.is_active && node.status === 'healthy').length;
+  const offline = nodes.data?.filter(node => node.is_enabled && node.is_active && node.status !== "healthy") ?? [];
+  const [resources, setResources] = useState(false);
   const current = route.data?.active_node;
   return <div className="page-layout dashboard-page">
-    <header className="dashboard-heading"><div><div className="dashboard-eyebrow">ВАША ИНФРАСТРУКТУРА ПОД КОНТРОЛЕМ</div><h1>Обзор системы</h1><p>Контроль подключений и состояния инфраструктуры</p></div><div className="page-actions"><button className="ui-button ui-button-secondary" disabled={refreshing} onClick={() => { void Promise.all([...queries.map(query => query.refetch()), queryClient.refetchQueries({ queryKey: ['systemHealth'] }), queryClient.refetchQueries({ queryKey: ['events'] })]); }}><RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />Обновить</button><Link to="/clients?create=1" className="ui-button ui-button-primary"><Plus size={18} />Добавить клиента</Link></div></header>
-    {expiring > 0 && <Link to="/clients" className="dashboard-notice"><CircleAlert size={19} /><span>Подписки истекают в ближайшие 3 дня: <b>{expiring}</b></span><span className="notice-action">Открыть клиентов <ArrowRight size={16} /></span></Link>}
+    <header className="dashboard-heading"><div><h1>Обзор сети</h1></div><div className="page-actions"><Link to="/clients?create=1" className="ui-button ui-button-primary"><Plus size={18} />Добавить клиента</Link></div></header>
     <div className="dashboard-metrics">
-      <Link to="/clients" className="overview-metric"><span className="metric-icon"><Users size={21} /></span><div><h2>Клиенты</h2><strong>{clients.data ? clients.data.length : '—'}</strong><p><i className="status-dot" />{clients.data ? `${clients.data.filter(client => client.connection_status === 'online').length} онлайн` : clients.isError ? 'Данные недоступны' : 'Загрузка…'}</p></div></Link>
-      <section className="overview-metric"><span className="metric-icon"><ArrowDownUp size={21} /></span>
-        <div><h2>Трафик за сегодня</h2>
-          <strong>{daily?.history_since ? formatBytes(daily.today.total) : '—'}</strong>
-          <p>{daily?.history_since
-            ? daily.partial_today ? `С ${new Date(daily.history_since).toLocaleTimeString('ru')}` : 'С полуночи по местному времени'
-            : traffic.isError ? 'Данные недоступны' : daily ? 'Ждём первый замер' : 'Загрузка…'}</p>
-        </div>
-      </section>
-      <Link to="/nodes" className="overview-metric"><span className="metric-icon"><Server size={21} /></span><div><h2>Узлы</h2><strong>{nodes.data ? <>{available}<span className="metric-divider"> / {nodes.data.length}</span></> : '—'}</strong><p>{nodesNotice || (nodes.data ? nodes.data.length === 0 ? 'Узлы ещё не добавлены' : available === nodes.data.length ? 'Все доступны' : 'Требуют внимания' : 'Загрузка…')}</p></div></Link>
-      <section className="overview-metric"><span className="metric-icon"><Cpu size={21} /></span><div><h2>Нагрузка CPU</h2><strong>{stats.data ? `${formatNumber(stats.data.cpu_percent, 1)}%` : '—'}</strong><p>{stats.data ? `Память ${formatBytes(stats.data.memory.used)} / ${formatBytes(stats.data.memory.total)}` : stats.isError ? 'Данные недоступны' : 'Загрузка…'}</p></div></section>
+      <Link to="/clients?status=online" className="overview-metric"><span className="metric-icon"><Users size={21} /></span><div><h2>Клиенты онлайн</h2><strong>{clients.data ? `${clients.data.filter(c=>c.is_active && c.access_allowed && c.connection_status==='online').length} из ${clients.data.length}` : '—'}</strong></div><ChevronRight size={16} /></Link>
+      <Link to="/traffic" className="overview-metric"><span className="metric-icon"><Activity size={21} /></span>
+        <div><h2>Трафик сегодня</h2><strong>{daily?.history_since && daily.has_today !== false ? formatBytes(daily.today.total) : '—'}</strong>
+          {daily?.partial_today && daily.history_since && <p>С {new Date(daily.history_since).toLocaleTimeString('ru')}</p>}
+        </div><ChevronRight size={16} />
+      </Link>
+      <Link to="/nodes" className="overview-metric"><span className="metric-icon"><Server size={21} /></span>
+        <div><h2>Узлы доступны</h2><strong>{nodes.data ? `${available} из ${nodes.data.length}` : '—'}</strong>{nodesNotice && <p>{nodesNotice}</p>}</div><ChevronRight size={16} />
+      </Link>
+      <button type="button" className="overview-metric" aria-haspopup="dialog" onClick={()=>setResources(true)}>
+        <span className="metric-icon"><Cpu size={21} /></span><div><h2>Нагрузка CPU</h2><strong>{stats.data ? `${formatNumber(stats.data.cpu_percent, 1)} %` : '—'}</strong></div><ChevronRight size={16} />
+      </button>
     </div>
-    {[stats, traffic, clients].some(query => query.isError) && <div role="alert" className="dashboard-notice"><CircleAlert size={18} /><span>Часть данных недоступна. Попробуйте обновить страницу кнопкой «Обновить».</span></div>}
+    {[stats, traffic, clients].some(query => query.isError) && <div role="alert" className="dashboard-notice"><CircleAlert size={18} /><span>Часть данных недоступна. Попробуйте обновить страницу кнопкой «Обновить».{<button className="ui-button ui-button-secondary" disabled={refreshing} onClick={() => { void Promise.all([...queries.map(query => query.refetch()), queryClient.refetchQueries({ queryKey: ['systemHealth'] }), queryClient.refetchQueries({ queryKey: ['events'] })]); }}><RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />Обновить</button>}</span></div>}
     {routeNotice && <div role="status" className="dashboard-notice"><CircleAlert size={18} /><span>Маршрут. {routeNotice}</span></div>}
     <div className="dashboard-middle">
-      <section className="ui-card traffic-card"><div className="dashboard-card-heading"><div><h2>Сеть сервера</h2><p>Скорость сети · последние 10 минут с открытия страницы</p></div><span className="live-label"><i className="status-dot" />В реальном времени</span></div><TrafficChart samples={samples} /><div className="chart-legend"><span><i style={{ background: '#07966c' }} />Входящий <b>{stats.data ? formatSpeed(stats.data.net_speed.rx_bytes_per_sec) : '—'}</b></span><span><i style={{ background: '#508be8' }} />Исходящий <b>{stats.data ? formatSpeed(stats.data.net_speed.tx_bytes_per_sec) : '—'}</b></span></div><div className="server-details traffic-period-details"><span>Клиенты сегодня <b>{traffic.data?.clients.history_since ? formatBytes(traffic.data.clients.today.total) : '—'}</b>{traffic.data?.clients.partial_today && <small> · с начала учёта</small>}</span><span>Часовой пояс <b>{traffic.data?.timezone || '—'}</b></span></div><div className="server-details"><span>Диск <b>{stats.data ? `${formatBytes(stats.data.disk.used)} / ${formatBytes(stats.data.disk.total)}` : '—'}</b></span><span>Время работы <b>{stats.data ? `${Math.floor(stats.data.uptime / 86400)} д ${Math.floor(stats.data.uptime % 86400 / 3600)} ч` : '—'}</b></span></div></section>
-      <section className="ui-card route-card"><div className="dashboard-card-heading"><h2>Активный маршрут</h2><Activity size={18} /></div>{route.data ? <><div className="route-flow"><div className="route-stop"><span className="route-symbol"><Users size={21} /></span><div><b>Клиенты</b><span>Подключения к VPN</span></div></div><ArrowDown className="route-arrow" size={17} /><div className="route-stop"><span className="route-symbol"><Server size={21} /></span><div><b>Основной сервер</b><span>{route.data.server.hostname}</span></div></div><ArrowDown className="route-arrow" size={17} /><div className="route-stop"><span className="route-symbol route-symbol-active"><Globe size={22} /></span><div><b>{current?.name || 'Прямой выход'}</b><span><i className={`status-dot ${current && current.status !== 'healthy' ? 'status-warning' : ''}`} />{current ? translateStatus(current.status) : 'Через основной сервер'}</span>{current && <span>Задержка: {current.ping_ms > 0 ? `${formatNumber(current.ping_ms)} мс` : '—'}</span>}</div></div></div><div className="route-backup"><Server size={16} /><span>{route.data.next_candidate ? `Резерв: ${route.data.next_candidate.name} · ${formatNumber(route.data.next_candidate.ping_ms)} мс` : 'Резервный узел недоступен'}<small>{route.data.failover_mode === 'auto' ? 'Автоматическое переключение' : 'Ручное переключение'}</small></span></div></> : <p className="dashboard-empty">{routeNotice ? 'Нет данных о маршруте' : 'Загрузка маршрута…'}</p>}<Link className="dashboard-link" to="/nodes">Управление узлами <ArrowRight size={16} /></Link></section>
+      <TrafficHistory compact />
+      <section className="ui-card ui-panel flow-attention">
+        <div className="dashboard-card-heading"><h2>Требуют внимания</h2><Link to="/clients?status=expiring">Подписки ({clients.data ? expiring.length : '—'})</Link></div>
+        {offline.length > 0 && <Link className="flow-incident" to="/nodes"><CircleAlert size={18}/><span>
+          <b>{offline[0].name} · {translateStatus(offline[0].status)}</b>
+          {offline.length>1 ? 'Ещё узлов для проверки: '+(offline.length-1) : 'Проверить состояние узла'}
+        </span><ChevronRight size={16}/></Link>}
+        <p>Подписки истекают в течение 7 дней</p>
+        {!clients.data ? <p>{clients.isError ? 'Клиенты недоступны' : 'Загрузка…'}</p> :
+          !expiring.length && <p>Ближайших продлений нет</p>}
+        {expiring.slice(0,3).map(c => <Link className="flow-item" key={c.id} to={'/clients?status=expiring&selected='+c.id}>
+          <b>{c.name}</b><span className="deadline">{Math.ceil((Date.parse(c.expires_at!) - clients.dataUpdatedAt)/86400000)} дн.</span>
+        </Link>)}
+        <Link className="ui-button ui-button-secondary" to="/clients?status=disabled">На паузе · {clients.data?.filter(c=>!c.is_active).length ?? '—'} <ArrowRight size={16}/></Link>
+      </section>
+      <section className="ui-card ui-panel flow-nodes">
+        <div className="dashboard-card-heading"><h2>Состояние узлов</h2><Link to="/nodes">Все узлы →</Link></div>
+        {!nodes.data?.length && <p>{nodes.data ? 'Нет узлов' : nodesNotice || 'Загрузка…'}</p>}
+        {!!nodes.data?.length && <div className="flow-node-labels"><span>Узел</span><span>Протокол</span><span>Задержка</span><span>Статус</span></div>}
+        {nodes.data?.map(node => <Link key={node.id} to="/nodes" className="flow-item">
+          <b>{node.name}</b><span>{node.protocol?.toUpperCase()}</span>
+          <span>{node.ping_ms && node.ping_ms > 0 ? formatNumber(node.ping_ms)+' мс' : '—'}</span>
+          <span>{!node.is_enabled || !node.is_active ? 'Отключён' : node.status !== 'healthy' ? translateStatus(node.status) : current?.id === node.id ? 'Активный' : 'Резерв'}</span>
+        </Link>)}
+      </section>
+      <section className="ui-card route-card"><div className="dashboard-card-heading"><h2>Активный маршрут</h2>{route.data && <i className={current && current.status !== "healthy" ? "status-dot status-warning" : "status-dot"} />}</div>{route.data ? <><div className="route-flow"><div className="route-stop"><span className="route-symbol"><Users size={21} /></span><div><b>Клиенты</b><span>VPN-подключения</span></div></div><div className="route-connector" /><div className="route-stop"><span className="route-symbol"><Server size={21} /></span><div><b>Основной сервер</b><span>{route.data.server.hostname}</span></div></div><div className="route-connector" /><div className="route-stop"><span className="route-symbol route-symbol-active"><Globe size={22} /></span><div><b>{current?.name || 'Прямой выход'}</b><span>{current ? [current.ping_ms > 0 && `${formatNumber(current.ping_ms)} мс`, nodes.data?.find(node=>node.id === current.id)?.protocol?.toUpperCase(), current.status !== 'healthy' && translateStatus(current.status)].filter(Boolean).join(' · ') || translateStatus(current.status) : 'Через основной сервер'}</span></div></div></div></> : <p className="dashboard-empty">{routeNotice ? 'Нет данных о маршруте' : 'Загрузка маршрута…'}</p>}<Link className="ui-button ui-button-secondary" to="/nodes">Управление узлами <ArrowRight size={16} /></Link></section>
     </div>
-    <TrafficHistory />
     <DashboardBottom />
+    {resources && <Drawer title="Сеть и ресурсы сервера" onClose={()=>setResources(false)}>
+      <button className="ui-button ui-button-secondary" disabled={refreshing} onClick={() => { void Promise.all([...queries.map(query => query.refetch()), queryClient.refetchQueries({ queryKey: ['systemHealth'] }), queryClient.refetchQueries({ queryKey: ['events'] })]); }}><RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />Обновить</button>
+      {stats.data && <p>Память {formatBytes(stats.data.memory.used)} / {formatBytes(stats.data.memory.total)}</p>}
+      {route.data && <div className="route-backup"><Server size={16} /><span>{route.data.next_candidate ? `Резерв: ${route.data.next_candidate.name} · ${formatNumber(route.data.next_candidate.ping_ms)} мс` : 'Резервный узел недоступен'}<small>{route.data.failover_mode === 'auto' ? 'Автоматическое переключение' : 'Ручное переключение'}</small></span></div>}
+      <DashboardServices />
+      <section className="ui-card traffic-card"><div className="dashboard-card-heading"><div><h2>Сеть сервера</h2><p>Скорость сети · последние 10 минут с открытия страницы</p></div><span className="live-label"><i className="status-dot" />В реальном времени</span></div><TrafficChart samples={samples} /><div className="chart-legend"><span><i style={{ background: '#07966c' }} />Входящий <b>{stats.data ? formatSpeed(stats.data.net_speed.rx_bytes_per_sec) : '—'}</b></span><span><i style={{ background: '#508be8' }} />Исходящий <b>{stats.data ? formatSpeed(stats.data.net_speed.tx_bytes_per_sec) : '—'}</b></span></div><div className="server-details traffic-period-details"><span>Клиенты сегодня <b>{daily?.history_since && daily.has_today !== false ? formatBytes(daily.today.total) : '—'}</b>{traffic.data?.clients.partial_today && <small> · с начала учёта</small>}</span><span>Часовой пояс <b>{traffic.data?.timezone || '—'}</b></span></div><div className="server-details"><span>Диск <b>{stats.data ? `${formatBytes(stats.data.disk.used)} / ${formatBytes(stats.data.disk.total)}` : '—'}</b></span><span>Время работы <b>{stats.data ? `${Math.floor(stats.data.uptime / 86400)} д ${Math.floor(stats.data.uptime % 86400 / 3600)} ч` : '—'}</b></span></div></section>
+
+    <nav className="overview-shortcuts" aria-label="Быстрые действия">
+      <Link to="/routing"><Route size={18} />Маршрутизация</Link>
+      <Link to="/warp"><Cloud size={18} />WARP</Link>
+      <Link to="/settings/diagnostics"><Stethoscope size={18} />Диагностика</Link>
+      <Link to="/settings/events"><ScrollText size={18} />Журнал событий</Link>
+    </nav>
+
     <footer className="dashboard-footer"><RefreshCw size={12} />{stats.dataUpdatedAt ? `Данные сервера обновлены в ${new Date(stats.dataUpdatedAt).toLocaleTimeString('ru-RU')}` : 'Ожидание данных сервера'} · автообновление каждые 5 секунд</footer>
+    </Drawer>}
   </div>;
 }

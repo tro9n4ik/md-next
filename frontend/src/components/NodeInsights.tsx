@@ -1,26 +1,24 @@
+import Switch from './ui/Switch';
+import { Database } from 'lucide-react';
+import { useConfirm } from '../contexts/ConfirmationContext';
+import PanelCard from './ui/PanelCard';
+import CountryFlag from './ui/CountryFlag';
+import { cityName, countryName } from '../utils/location';
+import Drawer from './ui/Drawer';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Activity, RefreshCw } from 'lucide-react';
 import { request } from '../utils/operations';
 
-const base = '/api/v1/node-insights';
+import {base, useOverview, type NodeInfo, type Slot, type Policy, type Plan, type Warp, type Overview} from '../utils/nodeOverview';
 const field = 'rounded-lg border border-neutral-200 bg-transparent px-3 py-2 text-sm';
-type Slot = {node_id:number; start:string; end:string};
-type Policy = {recover_warp:boolean; smart:boolean; preflight:boolean; warp_ids:number[]; capacity:Record<number,number>; schedule:Slot[]};
-type Warp = {ok:boolean; ip?:string; country?:string; at:number};
-type NodeInfo = {probe?:string; id:number; name:string; country?:string; geo:{country?:string;city?:string;asn?:number;provider?:string}; warp?:Warp};
-type Change = {at:string; previous:number|null; target:number|null; reason:string};
-type Plan = {enabled:boolean;hour:number;keep:number;last?:{at:number;ok:boolean}};
-type Overview = {nodes:NodeInfo[]; policy:Policy; changes:Change[]; mode:string; backup:Plan};
 type Metric = {at:number;up?:number;down?:number;load?:number;loss?:number;warp?:number};
-type Result = {node_id:number;connected:boolean;latency:number;egress?:[boolean,number];warp?:Warp;loss?:number;at:number};
+export type Result = {node_id:number;connected:boolean;latency:number;egress?:[boolean,number];warp?:Warp;loss?:number;at:number};
 const reasons:Record<string,string> = {manual:'Вручную',schedule:'Расписание',quality:'Качество канала',failback:'Возврат на основную',node_unhealthy:'Сбой узла',all_nodes_unhealthy:'Нет доступных узлов',route_unset:'Запуск маршрута'};
 const formatTime = (ts:number) => new Date(ts*1000).toLocaleString('ru-RU');
 const status = (w?:Warp) => !w ? 'Нет проверки' : w.ok ? ['Работает',w.country,w.ip].filter(Boolean).join(' · ') : 'Не прошёл проверку';
 
-function useOverview() {
-  return useQuery({queryKey:['node-insights'],queryFn:()=>request<Overview>(base),refetchInterval:60000});
-}
+
 
 function Chart({points,title,unit,color}:{points:{at:number;value?:number|null}[];title:string;unit:string;color:string}) {
   const values=points.flatMap(p=>p.value==null?[]:[p.value]);
@@ -36,6 +34,13 @@ function Chart({points,title,unit,color}:{points:{at:number;value?:number|null}[
   </figure>;
 }
 
+export function ChannelLoad({id}:{id:number}){
+  const metrics=useQuery({queryKey:['node-metrics',id,24],queryFn:()=>request<Metric[]>(base+'/'+id+'/metrics?hours=24'),refetchInterval:60000});
+  const load=metrics.data?.at(-1)?.load;
+  return <div className="channel-load"><span title="Среднее за последние 15 минут">Загрузка канала</span><span>{load == null ? '—' : Math.round(load)+' %'}</span>
+    <div><i style={{width:Math.max(0,Math.min(100,load??0))+'%'}}/></div></div>;
+}
+
 function Details({node}:{node:NodeInfo}) {
   const [hours,setHours]=useState(24);
   const metrics=useQuery({queryKey:['node-metrics',node.id,hours],queryFn:()=>request<Metric[]>(base+'/'+node.id+'/metrics?hours='+hours),refetchInterval:60000});
@@ -46,7 +51,7 @@ function Details({node}:{node:NodeInfo}) {
   const traffic=data.filter(x=>x.up!=null);
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><p>{[geo.country||node.country,geo.city,geo.provider,geo.asn && 'AS'+geo.asn].filter(Boolean).join(' · ')||'Нет данных GeoIP'} · <a href="https://db-ip.com/" rel="noreferrer" target="_blank">DB-IP</a></p>
+      <div><p>{[countryName(geo.country||node.country),cityName({...geo,country:geo.country||node.country}),geo.provider,geo.asn && 'AS'+geo.asn].filter(Boolean).join(' · ')||'Нет данных GeoIP'} · <a href="https://db-ip.com/" rel="noreferrer" target="_blank">DB-IP</a></p>
         <p>{{vpn_ok:'VPN · выход в интернет подтверждён',port:'Порт недоступен',egress:'VPN · нет выхода в интернет',latency:'Высокая задержка',ok:'Проверен только порт'}[node.probe || ''] || 'Нет замеров VPN'}</p>
         <p className="text-xs text-neutral-500">WARP · {status(node.warp)} {node.warp && ' · '+formatTime(node.warp.at)}</p></div>
       <button type="button" className="ui-button ui-button-secondary" disabled={check.isPending} onClick={()=>check.mutate()}>
@@ -74,16 +79,16 @@ function Details({node}:{node:NodeInfo}) {
   </div>;
 }
 
-function PolicyEditor({overview}:{overview:Overview}) {
+function PolicyEditor({overview,expanded=false,onDraft}:{overview:Overview;expanded?:boolean;onDraft?:(dirty:boolean)=>void}) {
   const [draft,setDraft]=useState<Policy|null>(null);
   const p=draft??overview.policy;
   const client=useQueryClient();
   const save=useMutation({mutationFn:()=>request<Policy>(base+'/policy',p,'PUT'),onSuccess:async()=>{
-    await client.invalidateQueries({queryKey:['node-insights']});setDraft(null);
+    await client.invalidateQueries({queryKey:['node-insights']});setDraft(null);onDraft?.(false);
   }});
-  const edit=(change:Partial<Policy>)=>{save.reset();setDraft({...p,...change});};
+  const edit=(change:Partial<Policy>)=>{save.reset();onDraft?.(true);setDraft({...p,...change});};
   const slot=(i:number,change:Partial<Slot>)=>edit({schedule:p.schedule.map((w,index)=>index===i?{...w,...change}:w)});
-  return <details className="border-t border-neutral-200 pt-4"><summary className="cursor-pointer font-medium">Мониторинг и правила выбора узла</summary>
+  return <details open={expanded} className="border-t border-neutral-200 pt-4"><summary className="cursor-pointer font-medium">Мониторинг и правила выбора узла</summary>
     <form className="mt-4 space-y-4" onSubmit={e=>{e.preventDefault();save.mutate();}}>
       <fieldset disabled={save.isPending} className="space-y-4">
         <label className="flex items-center gap-2"><input type="checkbox" checked={p.preflight} onChange={e=>edit({preflight:e.target.checked})}/>Проверять выход в интернет перед переключением</label>
@@ -139,21 +144,30 @@ function Dashboard() {
 
 export default function NodeInsights(){
   const [open,setOpen]=useState(false);
-  return <details className="ui-card ui-panel" onToggle={e=>setOpen(e.currentTarget.open)}>
+  return <details open={open} className="ui-card ui-panel"  onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer font-semibold"><Activity size={18} className="mr-2 inline"/>Диагностика, трафик и расписание</summary>
     {open&&<Dashboard/>}
   </details>;
 }
 
-export function BackupSchedule(){
+export function BackupSchedule({children}:{children?:React.ReactNode}){
+  const [open,setOpen]=useState(false);
   const query=useOverview();
   const [password,setPassword]=useState('');
   const [draft,setDraft]=useState<Plan|null>(null);
   const cfg=draft??query.data?.backup;
   const save=useMutation({mutationFn:()=>request(base+'/backup',{enabled:cfg?.enabled,hour:cfg?.hour,keep:cfg?.keep,password:password||undefined},'PUT'),
     onSuccess:async()=>{setPassword('');await query.refetch();setDraft(null);}});
-  if (!cfg) return <p>{query.error?.message??'Загрузка расписания…'}</p>;
-  return <form className="ui-card ui-panel space-y-3 text-sm" onSubmit={e=>{e.preventDefault();save.mutate();}}>
+  if (!cfg) return <><p>{query.error?.message??'Загрузка расписания…'}</p><div className="panel-grid">{children}</div></>;
+  return <>
+    <div className="ui-card panel-switch"><div><h2>По расписанию</h2><small>Время задаётся в настройках расписания</small></div>
+      <Switch label="По расписанию" checked={!!query.data?.backup.enabled} disabled={save.isPending} onChange={enabled=>{setDraft({...cfg,enabled});setOpen(true)}}/>
+    </div>
+    <div className="panel-grid"><PanelCard icon={<Database/>} title="Расписание" subtitle="Резервные копии" onConfigure={()=>setOpen(true)}
+    facts={[['Создание',cfg.enabled?'Каждый день':'Выключено'],['Время',String(cfg.hour).padStart(2,'0')+':00 UTC'],['Хранить',cfg.keep]]}/>
+    {children}</div>
+    <Drawer open={open} title="Расписание" busy={save.isPending} onClose={()=>{setOpen(false);setDraft(null);setPassword('')}}>
+    <form className="ui-card ui-panel space-y-3 text-sm" onSubmit={e=>{e.preventDefault();save.mutate();}}>
     <h2 className="ui-card-title">Автоматические копии</h2>
     <label className="flex gap-2"><input type="checkbox" checked={cfg.enabled} onChange={e=>setDraft({...cfg,enabled:e.target.checked})}/>Ежедневно проверять восстановление в отдельной базе</label>
     {cfg.enabled&&<div className="flex flex-wrap gap-3">
@@ -166,5 +180,52 @@ export function BackupSchedule(){
     <button className="ui-button ui-button-primary" disabled={save.isPending}>Сохранить расписание</button>
     {cfg.last && <p>{formatTime(cfg.last.at)} · {cfg.last.ok?'Восстановление проверено':'Ошибка проверки копии'}</p>}
     {save.error && <p role="alert">{save.error.message}</p>}{save.isSuccess&&<p role="status">Настройки сохранены</p>}
-  </form>;
+  </form></Drawer></>;
+}
+
+function WarpNode({node,onRotate,disabled,batch,checking}: {node:NodeInfo; batch?:Result; checking:boolean;onRotate?:()=>void;disabled:boolean}) {
+  const confirm = useConfirm();
+  const check = useMutation({mutationFn:()=>request<Result>(base+'/'+node.id+'/check',{},'POST')});
+  const latest = batch && batch.at > (check.data?.at ?? 0) ? batch : check.data;
+  const warp = latest && latest.at >= (node.warp?.at ?? 0) ? latest.warp : node.warp;
+  return <PanelCard icon={<CountryFlag code={node.country}/>} title={node.name}
+    subtitle={check.error && !batch ? 'Ошибка проверки' : latest && !latest.connected ? 'Узел недоступен' :
+      !warp ? 'Нет проверки' : warp.ok ? 'WARP работает' : 'Проверка WARP не прошла'}
+    facts={[['Регион',countryName(warp?.country)],['IP выхода',warp?.ip],['Проверка',warp?.at ? formatTime(warp.at) : null]]}>
+    {onRotate && <button className="panel-action" disabled={disabled || check.isPending} onClick={async()=>{
+      if (await confirm({title:'Переподключить WARP?',description:'Соединения через WARP на активном узле могут прерваться. Смена IP не гарантируется.',confirmText:'Переподключить',tone:'warning'})) {
+        check.reset();
+        onRotate();
+      }
+    }}>Переподключить</button>}
+    <button className="ui-button ui-button-secondary" disabled={checking || check.isPending || disabled && !!onRotate} onClick={()=>check.mutate()}>
+      <RefreshCw size={16}/>{check.isPending?'Проверяем…':'Проверить'}
+    </button>
+  </PanelCard>;
+}
+
+export function WarpNodes({activeId,disabled,onRotate,batch,checking=false}:{batch?:Record<number,Result>;checking?:boolean;activeId?:number|null;disabled:boolean;onRotate:()=>void}) {
+  const [editing,setEditing]=useState(false);
+  const [dirty,setDirty]=useState(false);
+  const confirm = useConfirm();
+  const close = async () => {
+    if (dirty && !await confirm({title:'Закрыть настройки?', description:'Несохранённые изменения будут потеряны.', confirmText:'Закрыть', tone:'warning'})) return;
+    setDirty(false);
+    setEditing(false);
+  };
+  const query = useOverview();
+  const client=useQueryClient();
+  const recovery=useMutation({mutationFn:(enabled:boolean)=>request<Policy>(base+'/policy',{...query.data!.policy,recover_warp:enabled},'PUT'),
+    onSuccess:()=>client.invalidateQueries({queryKey:['node-insights']})});
+  if (!query.data) return query.isError ? <p role="alert">Нет данных мониторинга узлов</p> : null;
+  return <>
+    <div className="ui-card panel-switch"><div><h2>Автовосстановление WARP</h2>
+      <small>{query.data.policy.recover_warp ? 'Включено' : 'Выключено'} · Для активного узла</small></div>
+      <div className="flex items-center gap-3"><button className="ui-button ui-button-secondary" onClick={()=>setEditing(true)}>Настроить</button>
+      <Switch label="Автовосстановление WARP" checked={query.data.policy.recover_warp} disabled={recovery.isPending} onChange={value=>recovery.mutate(value)}/></div>
+      {recovery.error && <p role="alert">{recovery.error.message}</p>}
+      {editing && <Drawer title="Автовосстановление WARP" onClose={close} dirty={dirty}><PolicyEditor expanded onDraft={setDirty} overview={query.data}/></Drawer>}
+    </div>
+    <div className="panel-grid">{query.data.nodes.map(node=><WarpNode key={node.id} node={node} batch={batch?.[node.id]} checking={checking} disabled={disabled || checking} onRotate={activeId===node.id?onRotate:undefined}/>)}</div>
+  </>;
 }

@@ -1,3 +1,5 @@
+import PanelCard from '../components/ui/PanelCard';
+import Drawer from '../components/ui/Drawer';
 import { useConfirm } from '../contexts/ConfirmationContext';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -25,7 +27,12 @@ export default function UpdatePage() {
   const busy = busyPhases.includes(status.data?.job.phase || '');
   const check = useMutation({ mutationFn: () => request<Candidate>('/api/v1/system/updates/check', {}), onSuccess: data => { setCandidate(data); setNotice(''); }, onError: error => { setCandidate(null); setNotice(error.message); } });
   const install = useMutation({ mutationFn: () => request<Job>('/api/v1/system/updates/install', { commit: candidate?.commit, confirm: true }), onSuccess: () => { setStartedHere(true); setCandidate(null); setNotice(''); status.refetch(); }, onError: error => setNotice(error.message) });
-  return <PageLayout embedded title="Обновление панели" description="Проверка сборок и состояние установленных компонентов" icon={RefreshCw}>
+  const [open,setOpen]=useState(false);
+  return <PageLayout embedded title="Обновление панели" description="Проверка сборок и состояние установленных компонентов" icon={RefreshCw} actions={<button className="ui-button ui-button-primary" disabled={busy || check.isPending || install.isPending} onClick={()=>{setOpen(true);check.mutate();}}><RefreshCw size={16}/>Проверить обновления</button>}>
+    <div className="panel-grid"><PanelCard title="Версия панели" subtitle="Обновление панели" icon={<RefreshCw/>}
+      facts={[['Установлена',status.data?.installed.version],['Сборка',status.data?.installed.commit?.slice(0,7)],['Проверка',busy?'Идёт обновление':candidate?.available?'Есть обновление':candidate?.relation==='identical'?'Актуальная версия':'—']]}
+      onConfigure={()=>setOpen(true)}/></div>
+    <Drawer open={open} title="Обновление панели" onClose={()=>setOpen(false)}>
     <section className="ui-card ui-panel space-y-4">
       <h3 className="ui-card-title">Установленная сборка</h3>
       <p className="text-sm text-neutral-600">Установлена версия {status.data?.installed.version || '…'}{status.data?.installed.commit && <> · <code>{status.data.installed.commit.slice(0, 7)}</code></>}.</p>
@@ -56,14 +63,14 @@ export default function UpdatePage() {
       {components.isPending && <p role="status" className="text-sm text-neutral-500">Получаем версии сервисов…</p>}
       {components.error && <p role="alert" className="text-sm text-amber-700">Не удалось получить статусы. Повторите проверку.</p>}
       <div className="overflow-x-auto">
-        <ul className="w-full">
+        <ul className="record-grid">
           {components.data?.components.map(component => {
             const Icon = componentIcons[component.key as keyof typeof componentIcons] || Code;
             const healthy = ['running', 'installed'].includes(component.status);
             const warning = ['failed', 'unknown'].includes(component.status);
             const StatusIcon = healthy ? CheckCircle2 : warning ? CircleAlert : component.status === 'not_installed' ? CircleHelp : CirclePause;
             const label = componentStates[component.status] || 'Статус недоступен';
-            return <li key={component.key} className="flex items-center gap-3 border-b border-neutral-200 py-3 last:border-b-0" title={component.description}>
+            return <li key={component.key} className="record-card flex items-center gap-3" title={component.description}>
               <Icon size={20} aria-hidden="true" className="shrink-0 text-neutral-500" />
               <span className="min-w-0 flex-1 truncate text-sm font-medium">{component.name}</span>
               <code className="max-w-[40%] break-all text-xs text-neutral-600">{component.version || (component.status === 'not_installed' ? '—' : 'Версия неизвестна')}</code>
@@ -75,5 +82,6 @@ export default function UpdatePage() {
       {components.dataUpdatedAt > 0 && <p className="text-xs text-neutral-500">Последняя проверка: {new Date(components.dataUpdatedAt).toLocaleTimeString('ru-RU')}</p>}
       </div>
     </section>
+    </Drawer>
   </PageLayout>;
 }

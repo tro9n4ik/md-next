@@ -1,3 +1,4 @@
+import PanelEditor from '../components/ui/PanelEditor';
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, AlertCircle, Loader2, ShieldCheck, ShieldOff, KeyRound, QrCode } from 'lucide-react';
@@ -156,7 +157,9 @@ export const Settings: React.FC = () => {
   };
 
   return (
-    <div className="grid items-start gap-6 xl:grid-cols-2">
+    <div className="panel-grid">
+        <PanelEditor icon={<KeyRound/>} title="Учётная запись" subtitle="Моя учётная запись"
+          facts={[['Имя',userMe?.username],['Пароль','Изменить в настройках']]} busy={changePwdMutation.isPending}>
         <section className="ui-card ui-panel"><h3 className="flex items-center gap-2 text-sm font-semibold"><KeyRound size={18} />Смена пароля</h3><div className="mt-5 space-y-5"><p className="text-xs text-neutral-500">Не менее 10 символов</p>
 
           {pwdMessage && (
@@ -212,8 +215,11 @@ export const Settings: React.FC = () => {
             </button>
           </form>
 
-        </div></section>
+        </div></section></PanelEditor>
           {/* Двухфакторная аутентификация (2FA) */}
+          <PanelEditor icon={<ShieldCheck/>} title="Безопасность" subtitle="Моя учётная запись"
+          facts={[['Двухфакторная защита',userMe ? userMe.totp_enabled ? 'Включена' : 'Выключена' : '—']]}
+          busy={setup2FAMutation.isPending || verify2FAMutation.isPending || disable2FAMutation.isPending}>
           <section className="ui-card ui-panel"><h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold"><ShieldCheck size={18} />Двухфакторная аутентификация <span className="text-xs font-normal text-neutral-500">{userMe ? userMe.totp_enabled ? 'Включена' : 'Выключена' : '…'}</span></h3><div className="mt-5 space-y-4">
 
             {totpMessage && (
@@ -345,7 +351,7 @@ export const Settings: React.FC = () => {
                 )}
               </div>
             )}
-          </div></section>
+          </div></section></PanelEditor>
     </div>
   );
 };

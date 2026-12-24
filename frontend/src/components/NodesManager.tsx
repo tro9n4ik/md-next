@@ -1,9 +1,13 @@
+import { Settings2 as NodeSettings, Check as NodeCheck, ArrowRight as SelectNode } from 'lucide-react';
+import { ChannelLoad } from './NodeInsights';
+import {cityName} from '../utils/location';
+import {useOverview} from '../utils/nodeOverview';
 import NodeInsights from './NodeInsights';
 import { useConfirm } from '../contexts/ConfirmationContext';
 import Switch from './ui/Switch';
 import React, { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Copy, Check, Plus, Trash2, AlertTriangle, ArrowRight, ArrowUp, ArrowDown, RefreshCw, Server, ShieldCheck, Users, Globe, ChevronRight, KeyRound, ExternalLink, Pencil } from 'lucide-react';
+import { Activity, RotateCcw, ChevronDown, Copy, Check, Plus, Trash2, AlertTriangle, ArrowRight, ArrowUp, ArrowDown, RefreshCw, Server, ShieldCheck, Users, Globe, KeyRound, ExternalLink, Pencil } from 'lucide-react';
 import CountryFlag from './ui/CountryFlag';
 import Drawer from './ui/Drawer';
 import { apiFetch } from '../utils/api';
@@ -76,10 +80,14 @@ function safeHostingLink(value?: string | null): string | null {
   try { const url = new URL(value || ''); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null; } catch { return null; }
 }
 
-const NumberField: React.FC<{ label: string; value: number; onChange: (value: number) => void; hint?: string; min?: number; max?: number }> = ({ label, value, onChange, hint, min = 0, max }) => (
-  <label className="text-xs font-medium text-neutral-600">{label}
-    <input required type="number" min={min} max={max} value={value} onChange={event => onChange(Number(event.target.value))} className="mt-1 w-full rounded-lg border border-neutral-200 p-2 text-sm" />
-    {hint && <span className="mt-1 block text-[10px] font-normal text-neutral-400">{hint}</span>}
+const NumberField: React.FC<{ label: string; value: number; onChange: (value: number) => void; unit?: string; min?: number; max: number; disabled?: boolean }> = ({ label, value, onChange, unit, min = 0, max, disabled }) => (
+  <label className="reserve-row">
+    {label}
+    <span className="reserve-number">
+      <input required disabled={disabled} aria-label={unit ? `${label}, ${unit}` : label} type="number" min={min} max={max} value={value}
+        onChange={event => onChange(Number(event.target.value))} />
+      {unit && <span>{unit}</span>}
+    </span>
   </label>
 );
 
@@ -137,6 +145,7 @@ const AdminNodesManager: React.FC = () => {
   const [routeCheckState, setRouteCheckState] = useState<{ key: string; result: RouteCheckResult } | null>(null);
   const [now, setNow] = useState(Date.now);
 
+  const overview = useOverview();
   const nodesQuery = useQuery({
     queryKey: ['nodes'],
     ...panelPolling<NodeData[]>('/api/v1/nodes'),
@@ -225,7 +234,8 @@ const AdminNodesManager: React.FC = () => {
       return body as FailoverSettings;
     },
     onSuccess: (data) => {
-      setFailoverForm(data);
+      queryClient.setQueryData(['clusterFailover'],data);
+      setFailoverForm(null);
       setFailoverNotice('Настройки сохранены.');
       setClusterError(null);
       queryClient.invalidateQueries({ queryKey: ['clusterFailover'] });
@@ -236,6 +246,7 @@ const AdminNodesManager: React.FC = () => {
 
   const { data: invites = [], isPending: invitesLoading, isError: invitesError, refetch: reloadInvites } = useQuery<NodeInviteItem[]>({
     queryKey: ['nodeInvites'],
+    refetchInterval: 30000,
     queryFn: async () => {
       const res = await apiFetch('/api/v1/nodes/invites');
       if (!res.ok) throw new Error('Не удалось загрузить приглашения');
@@ -262,7 +273,7 @@ const AdminNodesManager: React.FC = () => {
   const revokeInviteMutation = useMutation({
     mutationFn: async (id: number) => {
       const res = await apiFetch(`/api/v1/nodes/invites/${id}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Не удалось отозвать инвайт');
+      if (!res.ok) throw new Error('Не удалось отозвать приглашение');
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['nodeInvites'] })
   });
@@ -344,13 +355,162 @@ const AdminNodesManager: React.FC = () => {
     onSuccess: () => { setHostingNode(null); void queryClient.invalidateQueries({queryKey: ['nodes']}); },
   });
 
+  const [nodeSearch, setNodeSearch] = useState('');
+  const [issuesOnly, setIssuesOnly] = useState(false);
+  const visibleNodes = nodes.map((node,index)=>({node,index})).filter(({node})=>
+    (!issuesOnly || (node.is_enabled && node.is_active && node.status !== 'healthy')) &&
+    [node.name,node.country_code,node.protocol].join(' ').toLowerCase().includes(nodeSearch.toLowerCase().trim()));
+  const [configId,setConfigId]=useState<number>();
+  const [tools,setTools]=useState(false);
   const activeCountry = nodes.find(node => node.id === route?.active_node?.id)?.country_code;
-  const activeInvites = invites.filter(invite => !invite.revoked && !invite.used_at && new Date(invite.expires_at).getTime() > now).length;
+  const dirtyFailover = !!failoverDraft && JSON.stringify(failoverDraft)!==JSON.stringify(failoverSettings);
+  const reserves = nodes.filter(n=>n.is_enabled && n.status==='healthy' && n.id!==route?.active_node?.id)
+    .sort((a,b)=>a.priority-b.priority || a.id-b.id);
+  const activeInvites = invites.filter(invite => !invite.revoked && !invite.used_at && Date.parse(invite.expires_at) > now);
+  const history = invites.filter(invite => invite.revoked || invite.used_at || Date.parse(invite.expires_at) <= now);
   const draftInvite = !generatedInvite && (inviteName !== 'Новый узел' || ttlHours !== 24 || hostingUrl.trim() !== '');
   const closeInvite = async () => { if (!draftInvite || await confirm({ title: 'Закрыть приглашение?', description: 'Приглашение не будет создано. Заполненные параметры будут потеряны.', confirmText: 'Закрыть форму', cancelText: 'Продолжить заполнение', tone: 'warning' })) handleCloseModal(); };
 
   return <div className="nodes-workspace">
-    <header className="dashboard-heading"><div><div className="dashboard-eyebrow">ВАША СЕТЬ БЕЗ ПЕРЕРЫВОВ</div><h1>Узлы</h1><p>Серверы, активный выход и резервирование</p></div><div className="page-actions"><button className="ui-button ui-button-secondary" onClick={() => { void reloadNodes(); void reloadRoute(); void reloadFailover(); }} disabled={nodesLoading}><RefreshCw size={16} />Обновить</button><button onClick={() => { createInviteMutation.reset(); setCreateModalOpen(true); }} className="ui-button ui-button-primary"><Plus size={17} />Добавить ноду</button></div></header>
+    <header className="dashboard-heading"><div><div className="dashboard-eyebrow">ВАША СЕТЬ БЕЗ ПЕРЕРЫВОВ</div><h1>Узлы</h1></div><div className="page-actions"><button title="Управление узлами" aria-label="Управление узлами" className="ui-button ui-button-secondary" onClick={()=>setTools(true)}><NodeSettings size={16}/></button><button className="ui-button ui-button-secondary" onClick={() => { void reloadNodes(); void reloadRoute(); void reloadFailover(); void reloadInvites(); }} disabled={nodesLoading}><RefreshCw size={16} />Обновить</button><button onClick={() => { createInviteMutation.reset(); setCreateModalOpen(true); }} className="ui-button ui-button-primary"><Plus size={17} />Добавить узел</button></div></header>
+    <section className="ui-card ui-panel node-reserve">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="flex items-center gap-2 font-semibold"><ShieldCheck size={19}/>Автопереключение</h2>
+      <Switch label="Автопереключение" checked={failoverSettings?.mode==='auto'}
+        disabled={!failoverSettings || failoverError || failoverMutation.isPending || dirtyFailover}
+        onChange={async enabled=>{
+          if (!failoverSettings || !await confirm({title:enabled?'Включить автопереключение?':'Выключить автопереключение?',
+            description:enabled?'При сбое активного узла панель сможет сменить маршрут.':'При сбое потребуется выбрать другой узел вручную.',
+            confirmText:enabled?'Включить':'Выключить'})) return;
+          failoverMutation.mutate({...failoverSettings,mode:enabled?'auto':'manual'});
+        }}/>
+      </div>
+      {failoverError && <p role="alert">Не удалось загрузить параметры. <button className="underline" onClick={()=>reloadFailover()}>Повторить</button></p>}
+      {!failoverSettings && !failoverError && <p>Загрузка параметров…</p>}
+      {failoverSettings && !failoverError && <>
+        <div className="reserve-info">
+          <div><small>Текущий выход</small><strong>{route ? route.active_node?.name || 'Прямой выход' : 'Нет данных'}</strong></div>
+          <div><small>Доступный резерв по приоритету</small><strong>{nodesLoading || nodesNotice || !route ? 'Нет данных' : reserves.map(n=>n.name).join(' → ') || 'Нет доступных узлов'}</strong></div>
+          <div><small>Режим</small><strong>{route?.manual_direct ? 'Прямой выход вручную' : failoverSettings.mode==='auto' ? 'Автоматический' : 'Ручной'}</strong></div>
+        </div>
+        <p className={!route?.manual_direct && failoverSettings.mode==="auto" ? "reserve-brief" : undefined}>{route?.manual_direct ? 'Прямой выход закреплён вручную. Для возврата к автоматике выберите активный узел.' :
+          failoverSettings.mode==='manual' ? 'Проверки продолжаются. При сбое выберите другой узел вручную.' :
+          `Проверка каждые ${failoverSettings.interval_s} с · Сбоев подряд до переключения — ${failoverSettings.failure_count} · Порог задержки — ${failoverSettings.ping_threshold_ms} мс`}</p>
+        {failoverSettings.mode==='auto' && !route?.manual_direct && <p className="reserve-brief">{failoverSettings.failback ? 'Автовозврат включён.' : 'Автовозврат выключен.'} {failoverSettings.fallback_action==='direct' ? 'Если все узлы недоступны, трафик пойдёт напрямую через основной сервер.' : 'Если все узлы недоступны, текущий маршрут сохранится.'}</p>}
+      </>}
+      <details>
+        <summary>Параметры резервирования<ChevronDown size={18}/>{dirtyFailover && <small>Есть изменения</small>}</summary>
+        {failoverForm && <form id="nodes-failover-form" data-editable onSubmit={event => { event.preventDefault(); failoverMutation.mutate(failoverForm); }}>
+          <fieldset disabled={failoverMutation.isPending || failoverError} className="reserve-grid">
+            <div>
+              <h3><Activity size={18}/>Переход на резерв</h3>
+              <NumberField label="Порог задержки" unit="мс" value={failoverForm.ping_threshold_ms} min={1} max={60000} onChange={value => setFailoverForm({...failoverForm, ping_threshold_ms: value})} />
+              <NumberField label="Интервал проверок" unit="с" value={failoverForm.interval_s} min={5} max={3600} onChange={value => setFailoverForm({...failoverForm, interval_s: value})} />
+              <NumberField label="Сбоев подряд" value={failoverForm.failure_count} min={1} max={20} onChange={value => setFailoverForm({...failoverForm, failure_count: value})} />
+            </div>
+            <div>
+              <h3><RotateCcw size={18}/>Возврат и пауза</h3>
+              <div className="reserve-row">Возврат на основной узел<Switch label="Возврат на основной узел" checked={failoverForm.failback} onChange={checked => setFailoverForm({...failoverForm, failback: checked})}/></div>
+              <NumberField label="Успешных проверок для возврата" disabled={!failoverForm.failback} value={failoverForm.failback_stable_checks} min={1} max={20} onChange={value => setFailoverForm({...failoverForm, failback_stable_checks: value})} />
+              <NumberField label="Пауза после переключения" unit="с" value={failoverForm.cooldown_s} max={86400} onChange={value => setFailoverForm({...failoverForm, cooldown_s: value})} />
+            </div>
+            <fieldset className="reserve-choice">
+              <legend>Если все узлы недоступны</legend>
+              <label><input type="radio" name="fallback" checked={failoverForm.fallback_action==='keep'} onChange={()=>setFailoverForm({...failoverForm,fallback_action:'keep'})}/>
+                <span>Сохранить маршрут<small>Выход останется прежним. Связь может прерваться.</small></span></label>
+              <label><input type="radio" name="fallback" checked={failoverForm.fallback_action==='direct'} onChange={()=>setFailoverForm({...failoverForm,fallback_action:'direct'})}/>
+                <span>Перейти на прямой выход<small>Сайты увидят IP основного сервера.</small></span></label>
+            </fieldset>
+          </fieldset>
+          <div className="reserve-actions">
+            <span role="status">{dirtyFailover ? 'Изменения ещё не применены' : 'Сбоем считается потеря связи, ошибка выхода или превышение порога задержки.'}</span>
+            <button type="button" className="ui-button ui-button-secondary" disabled={!dirtyFailover || failoverMutation.isPending} onClick={()=>{setFailoverForm(null);setFailoverNotice('');}}>Отменить</button>
+            <button className="ui-button ui-button-primary" disabled={!dirtyFailover || failoverMutation.isPending || failoverError}>{failoverMutation.isPending ? 'Сохранение…' : 'Сохранить настройки'}</button>
+          </div>
+          </form>}
+      </details>
+      {failoverNotice && !dirtyFailover && <p role="status">{failoverNotice}</p>}
+      {failoverMutation.isError && <p role="alert">{failoverMutation.error.message}</p>}
+    </section>
+    <section className="ui-card ui-panel node-invitations" aria-label="Одноразовые приглашения">
+      <div className="flex items-center gap-3">
+        <span className="node-section-icon"><KeyRound size={19}/></span>
+        <h2 className="text-sm font-semibold">Активные приглашения</h2>
+        <span className="text-sm tabular-nums">{invitesError || invitesLoading ? '—' : activeInvites.length}</span>
+      </div>
+      {invitesError && <p role="alert" className="mt-4 text-sm text-red-700">Не удалось загрузить приглашения. <button className="underline" onClick={() => reloadInvites()}>Повторить</button></p>}
+      {invitesLoading && <p className="mt-4 text-sm text-neutral-500">Загрузка приглашений…</p>}
+      {revokeInviteMutation.isError && <p role="alert">{revokeInviteMutation.error.message}</p>}
+      {activeInvites.length > 0 && <ul aria-label="Активные приглашения">
+        {activeInvites.map(invite => <li key={invite.id}>
+          <strong className="min-w-0 break-words">{invite.name}</strong>
+          <time dateTime={invite.expires_at}>До {new Date(invite.expires_at).toLocaleString('ru-RU',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'})}</time>
+          <button type="button" className="ui-button ui-button-secondary" aria-label={`Отозвать приглашение: ${invite.name}`}
+            disabled={invitesError || revokeInviteMutation.isPending || clearInviteHistoryMutation.isPending}
+            onClick={async () => {
+              if (await confirm({title:'Отозвать приглашение?',description:`Команда подключения для узла «${invite.name}» перестанет действовать.`,confirmText:'Отозвать',tone:'danger'}))
+                revokeInviteMutation.mutate(invite.id);
+            }}>Отозвать</button>
+        </li>)}
+      </ul>}
+      <details>
+        <summary>История приглашений · {history.length}</summary>
+      <ul className="mt-4 divide-y divide-neutral-100">{history.map(invite => <li key={invite.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><div className="min-w-0"><p className="break-words text-sm font-medium">{invite.name}</p><p className="mt-1 text-xs text-neutral-500">{invite.revoked ? 'Отозван' : invite.used_at ? 'Использован' : 'Истёк'} · До {new Date(invite.expires_at).toLocaleString('ru-RU')}</p></div></li>)}</ul>
+      {!invitesLoading && !invitesError && !history.length && <p className="text-sm text-neutral-500">Нет завершённых приглашений</p>}
+      {revokeInviteMutation.isError && <p role="alert" className="mt-3 text-sm text-red-700">{revokeInviteMutation.error.message}</p>}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 pt-4"><p role={clearInviteHistoryMutation.isError ? 'alert' : 'status'} className={`text-xs ${clearInviteHistoryMutation.isError ? 'text-red-700' : 'text-neutral-500'}`}>{inviteCleanupNotice || 'Действующие приглашения и ноды сохраняются. Очистка удаляет использованные, отозванные и истёкшие приглашения.'}</p><button type="button" disabled={!history.length || clearInviteHistoryMutation.isPending || createInviteMutation.isPending || revokeInviteMutation.isPending} onClick={async () => { if (await confirm({ title: 'Очистить историю приглашений?', description: 'Использованные, отозванные и истёкшие приглашения будут удалены. Действующие приглашения и подключённые ноды сохранятся.', confirmText: 'Очистить историю', tone: 'danger' })) clearInviteHistoryMutation.mutate(); }} className="ui-button ui-button-secondary"><Trash2 size={16} />{clearInviteHistoryMutation.isPending ? 'Очищаем…' : 'Очистить историю'}</button></div>
+    </details>
+    </section>
+    <section className="node-list-card">
+      <div className="sr-only"><div><span className="node-section-icon"><Server size={20} /></span><h2>Подключённые узлы <span className="node-count">{nodes.length}</span></h2></div><span className="node-priority-hint">Порядок определяет приоритет резервирования</span></div>
+      {nodesNotice && <p role="status" className="mb-3 text-sm text-amber-700">{nodesNotice} <button className="underline" onClick={() => reloadNodes()}>Повторить</button></p>}
+      {nodesLoading && !nodesNotice && <p className="text-sm text-neutral-500">Загрузка нод…</p>}
+      {nodesQuery.data && !nodesNotice && !nodes.length && <p className="py-5 text-sm text-neutral-500">Узлы ещё не подключены. Добавьте ноду по одноразовому приглашению.</p>}
+      {nodes.length > 0 && <div className="filter-line">
+        <input type="search" className="ui-input" aria-label="Поиск узлов" placeholder="Название, код страны или протокол" value={nodeSearch} onChange={event=>setNodeSearch(event.target.value)}/>
+        <button type="button" className="ui-button ui-button-secondary" aria-pressed={issuesOnly} onClick={()=>setIssuesOnly(!issuesOnly)}>Только с проблемами</button>
+        <span role="status">Показано {visibleNodes.length} из {nodes.length}</span>
+        {(issuesOnly || nodeSearch) && <button className="panel-action" onClick={()=>{setIssuesOnly(false);setNodeSearch('');}}>Сбросить</button>}
+      </div>}
+      <ul aria-label="Список нод" className="node-list panel-grid">{visibleNodes.map(({node, index}) => {
+        const info=overview.data?.nodes.find(n=>n.id===node.id);
+        const selected=route?.active_node?.id === node.id;
+        return <li key={node.id} className="panel-box">
+          <div className="panel-top">
+            <span className="panel-symbol"><CountryFlag code={node.country_code}/></span>
+            <div><h3>{node.name}</h3><small className={selected?'route-active':''}>
+              {node.status!=='healthy' ? node.status==='disabled'?'Выключен':'Недоступен' : selected?'Активный узел':'Резервный узел'}
+            </small></div>
+          </div>
+          <dl>
+          <div className="panel-pair"><dt>Город</dt><dd>{cityName(info?.geo) || '—'}</dd></div>
+          <div className="panel-pair"><dt>Адрес</dt><dd>{node.host || 'Скрыт политикой доступа'}</dd></div>
+          <div className="panel-pair"><dt>Задержка</dt><dd>{node.ping_ms != null ? node.ping_ms+' мс' : '—'}</dd></div>
+          <div className="panel-pair"><dt>Протокол</dt><dd>{node.protocol?.toUpperCase() || '—'}</dd></div>
+          </dl>
+          <ChannelLoad id={node.id}/>
+          <footer>
+            <button type="button" className="panel-action" onClick={()=>activeNodeMutation.mutate(node.id)}
+              disabled={selected || !node.is_enabled || node.status!=='healthy' || activeNodeMutation.isPending || !!routeNotice || !!nodesNotice || !route}
+              aria-label={selected?'Активный узел':`Сделать активной: ${node.name}`}>{selected?<><NodeCheck size={16}/>Активный</>:<><SelectNode size={16}/>Выбрать</>}</button>
+            <button className="ui-button ui-button-secondary" onClick={()=>setConfigId(node.id)}><NodeSettings size={16}/>Настроить</button>
+          </footer>
+          {configId===node.id && <Drawer title={node.name} onClose={()=>setConfigId(undefined)}>
+            <dl><div className="panel-pair"><dt>Порт</dt><dd>{node.port}</dd></div>
+          <div className="panel-pair"><dt>WARP</dt><dd>{info?.warp ? info.warp.ok ? 'Работает' : 'Ошибка проверки' : 'Нет проверки'}</dd></div>
+            </dl>
+        <div className="mt-2 flex items-center gap-2">{node.hosting_url && !safeHostingLink(node.hosting_url) && <span className="text-xs text-neutral-600">{node.hosting_url}</span>}{safeHostingLink(node.hosting_url) && <a href={safeHostingLink(node.hosting_url)!} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-emerald-700 hover:underline"><ExternalLink size={12} />Хостер</a>}<button type="button" aria-label={`Изменить хостера: ${node.name}`} className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:underline" onClick={() => { hostingMutation.reset(); setConfigId(undefined); setHostingNode(node); setHostingDraft(node.hosting_url || ''); }}><Pencil size={12} />{node.hosting_url ? 'Изменить' : 'Указать хостера'}</button></div>
+        <div className="node-controls"><span className="mr-1 text-xs text-neutral-500"><span className="sr-only">Приоритет </span>#{node.priority + 1}</span>
+          <button aria-label={`Поднять приоритет: ${node.name}`} disabled={index === 0 || reorderMutation.isPending} onClick={() => { const ids = nodes.map(item => item.id); [ids[index - 1], ids[index]] = [ids[index], ids[index - 1]]; reorderMutation.mutate(ids); }} className="ui-button ui-button-secondary !min-h-9 !p-2"><ArrowUp size={16} /></button>
+          <button aria-label={`Опустить приоритет: ${node.name}`} disabled={index === nodes.length - 1 || reorderMutation.isPending} onClick={() => { const ids = nodes.map(item => item.id); [ids[index + 1], ids[index]] = [ids[index], ids[index + 1]]; reorderMutation.mutate(ids); }} className="ui-button ui-button-secondary !min-h-9 !p-2"><ArrowDown size={16} /></button>
+          <button aria-label={`Удалить ноду: ${node.name}`} onClick={() => { setConfigId(undefined); setNodeToDelete(node); setDeleteError(null); }} className="ui-button ui-button-secondary !min-h-9 !p-2 text-neutral-500"><Trash2 size={16} /></button>
+            </div>
+          </Drawer>}
+        </li>;})}</ul>
+    </section>
+
+    <Drawer open={tools} title="Управление узлами" onClose={()=>setTools(false)}>
+    <NodeInsights />
     <div className="nodes-summary">
       <section className="node-summary-card"><span className="node-summary-icon"><Server size={21} /></span><div><h2>Всего узлов</h2><b>{!nodesQuery.data ? '—' : nodes.length}</b><p>Подключённые серверы</p></div></section>
       <section className="node-summary-card"><span className="node-summary-icon"><Globe size={21} /></span><div><h2>Доступны</h2><b>{!nodesQuery.data ? '—' : <>{nodes.filter(node => node.is_enabled && node.is_active && node.status === 'healthy').length}<span> / {nodes.length}</span></>}</b><p>{nodesNotice ? 'Обновление не получено' : 'По последней проверке'}</p></div></section>
@@ -373,54 +533,11 @@ const AdminNodesManager: React.FC = () => {
 
     {clusterError && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{clusterError}</p>}
 
-    <NodeInsights />
-    <section className="ui-card ui-panel node-list-card">
-      <div className="node-section-heading"><div><span className="node-section-icon"><Server size={20} /></span><h2>Подключённые узлы <span className="node-count">{nodes.length}</span></h2></div><span className="node-priority-hint">Порядок определяет приоритет резервирования</span></div>
-      {nodesNotice && <p role="status" className="mb-3 text-sm text-amber-700">{nodesNotice} <button className="underline" onClick={() => reloadNodes()}>Повторить</button></p>}
-      {nodesLoading && !nodesNotice && <p className="text-sm text-neutral-500">Загрузка нод…</p>}
-      {nodesQuery.data && !nodesNotice && !nodes.length && <p className="py-5 text-sm text-neutral-500">Узлы ещё не подключены. Добавьте ноду по одноразовому приглашению.</p>}
-      <div className="node-list-columns" aria-hidden="true"><span>Узел и состояние</span><span>Адрес</span><span>Задержка</span><span>Приоритет и действия</span></div>
-      <ul aria-label="Список нод" className="node-list">{nodes.map((node, index) => <li key={node.id} className={`node-list-row ${route?.active_node?.id === node.id ? 'node-list-row-active' : ''}`}>
-        <div className="col-span-2 min-w-0 md:col-span-1"><div className="flex flex-wrap items-center gap-2"><CountryFlag code={node.country_code} /><h3 className="break-all text-sm font-semibold">{node.name}</h3>{route?.active_node?.id === node.id && <span className="text-xs font-medium text-emerald-700">Активная</span>}</div><p className={`mt-1 text-xs ${node.status === 'healthy' ? 'text-emerald-700' : node.status === 'disabled' ? 'text-neutral-500' : 'text-red-700'}`}>{node.status === 'healthy' ? 'Доступна' : node.status === 'disabled' ? 'Выключена' : 'Недоступна'}</p></div>
-        <div className="min-w-0"><p className="break-all font-mono text-xs text-neutral-700">{node.host || 'Скрыт политикой доступа'}</p><p className="mt-1 text-xs text-neutral-500">{node.port ?? '—'} · {node.protocol?.toUpperCase() || '—'}</p><div className="mt-2 flex items-center gap-2">{node.hosting_url && !safeHostingLink(node.hosting_url) && <span className="text-xs text-neutral-600">{node.hosting_url}</span>}{safeHostingLink(node.hosting_url) && <a href={safeHostingLink(node.hosting_url)!} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-emerald-700 hover:underline"><ExternalLink size={12} />Хостер</a>}<button type="button" aria-label={`Изменить хостера: ${node.name}`} className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:underline" onClick={() => { hostingMutation.reset(); setHostingNode(node); setHostingDraft(node.hosting_url || ''); }}><Pencil size={12} />{node.hosting_url ? 'Изменить' : 'Указать хостера'}</button></div></div>
-        <p className="text-right text-xs text-neutral-500">{node.ping_ms ? `${node.ping_ms} мс` : '—'}</p>
-        <div className="col-span-2 flex flex-wrap items-center gap-1.5 md:col-span-1 md:grid md:grid-cols-[2rem_2.25rem_2.25rem_9rem_2.25rem] md:items-center"><span className="mr-1 text-xs text-neutral-400">#{node.priority + 1}</span>
-          <button aria-label={`Поднять приоритет: ${node.name}`} disabled={index === 0 || reorderMutation.isPending} onClick={() => { const ids = nodes.map(item => item.id); [ids[index - 1], ids[index]] = [ids[index], ids[index - 1]]; reorderMutation.mutate(ids); }} className="ui-button ui-button-secondary !min-h-9 !p-2"><ArrowUp size={16} /></button>
-          <button aria-label={`Опустить приоритет: ${node.name}`} disabled={index === nodes.length - 1 || reorderMutation.isPending} onClick={() => { const ids = nodes.map(item => item.id); [ids[index + 1], ids[index]] = [ids[index], ids[index + 1]]; reorderMutation.mutate(ids); }} className="ui-button ui-button-secondary !min-h-9 !p-2"><ArrowDown size={16} /></button>
-          {route?.active_node?.id === node.id ? <span className="node-active-pill">Активная</span> : <button aria-label={`Сделать активной: ${node.name}`} onClick={() => activeNodeMutation.mutate(node.id)} disabled={!node.is_enabled || node.status !== 'healthy' || activeNodeMutation.isPending || !!routeNotice || !!nodesNotice || !route} className="ui-button ui-button-secondary !min-h-9 !px-3 !py-1 text-xs">Сделать активной</button>}
-          <button aria-label={`Удалить ноду: ${node.name}`} onClick={() => { setNodeToDelete(node); setDeleteError(null); }} className="ui-button ui-button-secondary !min-h-9 !p-2 text-neutral-500"><Trash2 size={16} /></button>
-        </div>
-      </li>)}</ul>
-    </section>
 
-    <details className="ui-card ui-panel node-accordion"><summary><span className="node-section-icon"><ShieldCheck size={20} /></span><span className="node-accordion-title">Автопереключение <small>{failoverError ? 'Ошибка загрузки' : failoverSettings ? failoverSettings.mode === 'auto' ? 'Включено' : 'Ручной режим' : 'Нет данных'}</small></span><ChevronRight size={18} className="node-accordion-chevron" /></summary>
-      {failoverError && <p role="alert" className="mt-4 text-sm text-red-700">Не удалось загрузить настройки. <button className="underline" onClick={() => reloadFailover()}>Повторить</button></p>}
-      {failoverForm && <form id="nodes-failover-form" data-editable className="mt-5 space-y-4" onSubmit={event => { event.preventDefault(); failoverMutation.mutate(failoverForm); }}>
-        <fieldset disabled={failoverMutation.isPending} className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <label className="text-xs font-medium text-neutral-600">Режим<select className="mt-1 w-full rounded-lg border p-2 text-sm" value={failoverForm.mode} onChange={e => setFailoverForm({ ...failoverForm, mode: e.target.value as FailoverSettings['mode'] })}><option value="manual">Ручной</option><option value="auto">Автоматический</option></select></label>
-          <NumberField label="Порог задержки, мс" value={failoverForm.ping_threshold_ms} min={1} max={60000} onChange={value => setFailoverForm({...failoverForm, ping_threshold_ms: value})} />
-          <NumberField label="Сбоев подряд" value={failoverForm.failure_count} min={1} max={20} onChange={value => setFailoverForm({...failoverForm, failure_count: value})} />
-          <NumberField label="Проверка каждые, сек" value={failoverForm.interval_s} min={5} max={3600} onChange={value => setFailoverForm({...failoverForm, interval_s: value})} />
-          <NumberField label="Стабильных проверок для возврата" value={failoverForm.failback_stable_checks} min={1} max={20} onChange={value => setFailoverForm({...failoverForm, failback_stable_checks: value})} />
-          <NumberField label="Пауза после переключения, сек" value={failoverForm.cooldown_s} max={86400} onChange={value => setFailoverForm({...failoverForm, cooldown_s: value})} />
-          <div className="flex items-center justify-between gap-3 text-sm"><span>Возвращаться на основную ноду</span><Switch label="Возвращаться на основную ноду" checked={failoverForm.failback} onChange={checked => setFailoverForm({...failoverForm, failback: checked})} /></div>
-          <label className="text-xs font-medium text-neutral-600">Если все ноды недоступны<select className="mt-1 w-full rounded-lg border p-2 text-sm" value={failoverForm.fallback_action} onChange={e => setFailoverForm({...failoverForm, fallback_action: e.target.value as FailoverSettings['fallback_action']})}><option value="direct">Перейти на прямой выход</option><option value="keep">Оставить текущий маршрут</option></select></label>
-        </fieldset>
-        <p className="text-xs text-neutral-500">В ручном режиме проверки только фиксируют сбои и отправляют уведомления.</p>
-        <button className="ui-button ui-button-primary" disabled={failoverMutation.isPending}>{failoverMutation.isPending ? 'Сохранение…' : 'Сохранить настройки'}</button>
-        {failoverNotice && <p role="status" className="text-sm text-emerald-700">{failoverNotice}</p>}
-      </form>}
-    </details>
 
-    <details className="ui-card ui-panel node-accordion"><summary><span className="node-section-icon"><KeyRound size={20} /></span><span className="node-accordion-title">Одноразовые приглашения <small>{invitesError ? 'Ошибка загрузки' : invitesLoading ? 'Загрузка…' : activeInvites ? `Активных: ${activeInvites}` : 'Нет активных'}</small></span><ChevronRight size={18} className="node-accordion-chevron" /></summary>
-      {invitesError && <p role="alert" className="mt-4 text-sm text-red-700">Не удалось загрузить приглашения. <button className="underline" onClick={() => reloadInvites()}>Повторить</button></p>}
-      {invitesLoading && <p className="mt-4 text-sm text-neutral-500">Загрузка приглашений…</p>}
-      <ul className="mt-4 divide-y divide-neutral-100">{invites.map(invite => <li key={invite.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><div className="min-w-0"><p className="break-words text-sm font-medium">{invite.name}</p><p className="mt-1 text-xs text-neutral-500">{invite.revoked ? 'Отозван' : invite.used_at ? 'Использован' : new Date(invite.expires_at).getTime() <= now ? 'Истёк' : 'Активен'} · До {new Date(invite.expires_at).toLocaleString('ru-RU')}</p></div>{!invite.revoked && !invite.used_at && <button aria-label={`Отозвать приглашение: ${invite.name}`} disabled={revokeInviteMutation.isPending} onClick={() => revokeInviteMutation.mutate(invite.id)} className="ui-button ui-button-secondary !min-h-9 !p-2"><Trash2 size={16} /></button>}</li>)}</ul>
-      {!invitesLoading && !invitesError && !invites.length && <p className="text-sm text-neutral-500">Нет созданных приглашений</p>}
-      {revokeInviteMutation.isError && <p role="alert" className="mt-3 text-sm text-red-700">{revokeInviteMutation.error.message}</p>}
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 pt-4"><p role={clearInviteHistoryMutation.isError ? 'alert' : 'status'} className={`text-xs ${clearInviteHistoryMutation.isError ? 'text-red-700' : 'text-neutral-500'}`}>{inviteCleanupNotice || 'Действующие приглашения и ноды сохраняются. Очистка удаляет использованные, отозванные и истёкшие приглашения.'}</p><button type="button" disabled={!invites.length || clearInviteHistoryMutation.isPending || createInviteMutation.isPending || revokeInviteMutation.isPending} onClick={async () => { if (await confirm({ title: 'Очистить историю приглашений?', description: 'Использованные, отозванные и истёкшие приглашения будут удалены. Действующие приглашения и подключённые ноды сохранятся.', confirmText: 'Очистить историю', tone: 'danger' })) clearInviteHistoryMutation.mutate(); }} className="ui-button ui-button-secondary"><Trash2 size={16} />{clearInviteHistoryMutation.isPending ? 'Очищаем…' : 'Очистить историю'}</button></div>
-    </details>
 
+
+    </Drawer>
     {hostingNode && <Drawer title={`Хостер · ${hostingNode.name}`} busy={hostingMutation.isPending} dirty={hostingDraft !== (hostingNode.hosting_url || '')} onClose={async () => { if (hostingDraft === (hostingNode.hosting_url || '') || await confirm({title: 'Закрыть без сохранения?', description: 'Изменение хостера не сохранится.', confirmText: 'Закрыть'})) setHostingNode(null); }}>
       <form className="space-y-5" onSubmit={event => {event.preventDefault(); hostingMutation.mutate();}}>
         <label className="block text-sm font-medium">Хостер<input type="text" maxLength={2048} placeholder="Название хостера или ссылка" value={hostingDraft} onChange={event => setHostingDraft(event.target.value)} disabled={hostingMutation.isPending} className="mt-2 w-full rounded-lg border p-3" /></label>
@@ -436,7 +553,7 @@ const AdminNodesManager: React.FC = () => {
       <div className="mt-6 flex justify-end gap-3"><button className="ui-button ui-button-secondary" disabled={deleteNodeMutation.isPending} onClick={() => { setNodeToDelete(null); setDeleteError(null); }}>Отмена</button><button className="ui-button ui-button-danger" disabled={deleteNodeMutation.isPending} onClick={() => deleteNodeMutation.mutate(nodeToDelete.id)}>{deleteNodeMutation.isPending ? 'Удаление…' : 'Удалить'}</button></div>
     </Drawer>}
 
-    {createModalOpen && <Drawer title={generatedInvite ? "Установка ноды" : "Добавить ноду"} busy={createInviteMutation.isPending} dirty={draftInvite} onClose={closeInvite}>
+    {createModalOpen && <Drawer title={generatedInvite ? "Установка ноды" : "Добавить узел"} busy={createInviteMutation.isPending} dirty={draftInvite} onClose={closeInvite}>
       {!generatedInvite ? <form className="space-y-4" onSubmit={event => { event.preventDefault(); createInviteMutation.mutate({name: inviteName, ttl_hours: ttlHours, hosting_url: hostingUrl}); }}>
         <p className="text-sm text-neutral-500">Создайте одноразовую команду и выполните её на сервере новой ноды.</p>
         <fieldset disabled={createInviteMutation.isPending} className="space-y-4"><label className="block text-sm font-medium">Название будущего узла<input required type="text" value={inviteName} onChange={event => setFormInviteName(event.target.value)} className="mt-2 w-full rounded-lg border p-3" /></label><label className="block text-sm font-medium">Хостер <span className="font-normal text-neutral-400">· необязательно</span><input type="text" maxLength={2048} value={hostingUrl} onChange={event => setHostingUrl(event.target.value)} placeholder="Название хостера или ссылка" className="mt-2 w-full rounded-lg border p-3" /><span className="mt-2 block text-xs font-normal text-neutral-500">Название или ссылка на личный кабинет. Не указывайте пароль.</span></label><label className="block text-sm font-medium">Срок действия токена<select className="mt-2 w-full rounded-lg border p-3" value={ttlHours} onChange={event => setFormTtlHours(Number(event.target.value))}><option value={1}>1 час</option><option value={24}>24 часа (1 день)</option><option value={168}>7 дней</option></select></label></fieldset>

@@ -56,7 +56,7 @@
 .warp-address b { display: block; font-size: 20px; font-weight: 500; margin-top: 10px; letter-spacing: -.02em; overflow-wrap: anywhere; }
 .warp-address p { margin-top: 7px; color: var(--muted); font-size: 10px; line-height: 1.8; }
 .warp-check-button { width: 100%; margin-top: 12px; }
-.warp-connection-option { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 22px 0; margin-top: 20px; border-block: 1px solid var(--line); }
+.warp-connection-option { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px; margin: 20px 0 14px; border: 1px solid var(--line); border-radius: 14px; }
 .warp-connection h3 { font-size: 13px; font-weight: 500; }
 .warp-connection-option p { font-size: 10px; line-height: 1.8; color: var(--muted); margin-top: 6px; }
 .warp-rotation { padding: 22px 0; }
@@ -177,3 +177,17 @@ html[data-theme=dark] .warp-uplink-check.is-success { border-color: #355c47; }
  .warp-uplink-buttons { flex-direction: column; }
  .warp-uplink-buttons .ui-button { justify-content: center; width: 100%; }
 }
+.warp-services .filter-line { display:flex; flex-wrap:wrap; gap:10px; margin-block:16px }
+.warp-services .filter-line .ui-input { flex:1 1 180px; min-width:0 }
+.warp-ip-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px }
+.warp-ip-actions button { flex:1 1 auto }
+.warp-change-result { background:var(--tint); padding:14px; border-radius:12px; line-height:1.75; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+.warp-ip-note,.warp-change-result { font-size:13px; margin-top:14px }
+.warp-ip-note { color:var(--muted); line-height:1.55 }
+.warp-connection .warp-address b { font-size:clamp(20px,2vw,26px); font-variant-numeric:tabular-nums }
+.warp-connection .warp-address > span,.warp-connection .warp-address p,.warp-connection .warp-connection-option p { font-size:12px }
+@media (max-width:1000px) { .warp-main-grid .warp-connection { grid-row:1 } }
+.warp-services .filter-line input[type=search] { border:1px solid var(--line); padding:10px 14px; border-radius:10px; background:var(--soft) }
+.warp-services .filter-line input:focus-visible { outline:2px solid var(--accent) }
+.warp-services .warp-preset-card h3 { font-size:15px }
+.warp-services .warp-preset-state,.warp-services .warp-preset-details summary,.warp-main-grid .warp-section-heading p { font-size:13px }
