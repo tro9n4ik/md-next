@@ -1,3 +1,5 @@
+import PanelCard from '../components/ui/PanelCard';
+import Drawer from '../components/ui/Drawer';
 import Switch from '../components/ui/Switch';
 import React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -16,19 +18,13 @@ type DnsSettings = {
   fake_dns: boolean;
 };
 
-const defaults: DnsSettings = {
-  remote_type: 'DoH', remote_domain: 'https://cloudflare-dns.com/dns-query', remote_ip: '1.1.1.1',
-  domestic_type: 'DoU', domestic_domain: '', domestic_ip: '8.8.8.8',
-  domain_strategy: 'IPIfNonMatch', fake_dns: false,
-};
-
 const card = 'ui-card ui-panel';
 const input = 'mt-1 w-full rounded-xl border border-neutral-200 bg-white px-3 py-2.5 text-sm text-neutral-800 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/10';
-const label = 'block text-xs font-semibold text-neutral-600';
+const label = 'block min-w-0 text-sm font-medium';
 
 const DnsPage: React.FC = () => {
   const queryClient = useQueryClient();
-  const [settings, setSettings] = React.useState<DnsSettings>(defaults);
+  const [draft, setDraft] = React.useState<DnsSettings | null>(null);
   const [notice, setNotice] = React.useState<{ error: boolean; text: string } | null>(null);
   const query = useQuery({
     queryKey: ['dnsSettings'],
@@ -36,10 +32,17 @@ const DnsPage: React.FC = () => {
       const response = await apiFetch('/api/v1/settings/dns');
       if (!response.ok) throw new Error('Не удалось загрузить настройки DNS');
       const result = await response.json() as DnsSettings;
-      setSettings(result);
       return result;
     },
   });
+  const settings = draft ?? query.data;
+  const dirty = draft && (Object.keys(draft) as (keyof DnsSettings)[]).some(key => draft[key] !== query.data?.[key]);
+  const scope = React.useId();
+  React.useEffect(() => {
+    const notify = (value: boolean) => window.dispatchEvent(new CustomEvent('ui:unsaved-change', { detail: {scope, dirty: value} }));
+    notify(Boolean(dirty));
+    return () => { notify(false); };
+  }, [scope, dirty]);
   const save = useMutation({
     mutationFn: async () => {
       const response = await apiFetch('/api/v1/settings/dns', {
@@ -52,44 +55,62 @@ const DnsPage: React.FC = () => {
       return response.json() as Promise<DnsSettings>;
     },
     onSuccess: result => {
-      setSettings(result);
+      queryClient.setQueryData(['dnsSettings'], result);
+      setDraft(null);
       setNotice({ error: false, text: 'Настройки сохранены. Happ получит профиль DNS при следующем обновлении подписки.' });
-      queryClient.invalidateQueries({ queryKey: ['dnsSettings'] });
+
     },
     onError: (error: Error) => setNotice({ error: true, text: error.message }),
   });
 
-  const update = <K extends keyof DnsSettings>(key: K, value: DnsSettings[K]) => setSettings(current => ({ ...current, [key]: value }));
+  const [editing, setEditing] = React.useState<'remote'|'domestic'|'domains' | null>(null);
+  if (!settings) return <div className={card}>
+    {query.isError ? <p role="alert">{query.error.message} <button className="underline" onClick={() => query.refetch()}>Повторить</button></p> : 'Загрузка настроек DNS…'}
+  </div>;
+  const update = <K extends keyof DnsSettings>(key: K, value: DnsSettings[K]) => {
+    setNotice(null);
+    setDraft({ ...settings, [key]: value });
+  };
   const dnsFields = (typeKey: 'remote_type' | 'domestic_type', domainKey: 'remote_domain' | 'domestic_domain', ipKey: 'remote_ip' | 'domestic_ip') => (
-    <div className="grid gap-4 md:grid-cols-3">
+    <div className="grid gap-4">
       <label className={label}>Протокол
         <select className={input} value={settings[typeKey]} onChange={event => update(typeKey, event.target.value as 'DoH' | 'DoU')}>
           <option value="DoH">DoH — DNS по HTTPS</option><option value="DoU">DoU — DNS по UDP</option>
         </select>
       </label>
-      <label className={label}>{settings[typeKey] === 'DoH' ? 'Адрес DoH' : 'Адрес DoU'}
-        <input className={input} value={settings[domainKey]} onChange={event => update(domainKey, event.target.value)} placeholder="https://cloudflare-dns.com/dns-query" disabled={settings[typeKey] === 'DoU'} />
-      </label>
+      {settings[typeKey] === 'DoH' && <label className={label}>Адрес DoH
+        <input className={input} value={settings[domainKey]} onChange={event => update(domainKey, event.target.value)} placeholder="https://cloudflare-dns.com/dns-query" />
+      </label>}
       <label className={label}>IP DNS-сервера
         <input className={input} value={settings[ipKey]} onChange={event => update(ipKey, event.target.value)} placeholder="1.1.1.1" />
       </label>
     </div>
   );
 
-  if (query.isLoading) return <div className={`${card} text-sm text-neutral-500`}>Загрузка настроек DNS…</div>;
-  if (query.isError && !query.data) return <div className={`${card} text-sm text-red-700`}>{(query.error as Error).message}</div>;
-
-  return <PageLayout title="DNS" description="Удалённый и локальный DNS для профилей Happ и клиентской маршрутизации" icon={Globe2}>
-    <section className={card}>
-      <div className="mb-5 flex items-center gap-3"><Globe2 className="h-5 w-5 text-sky-600" /><div><h3 className="font-bold text-neutral-900">Удалённый DNS</h3><p className="mt-1 text-xs text-neutral-500">Используется Happ для запросов сайтов, которые идут через прокси.</p></div></div>
-      {dnsFields('remote_type', 'remote_domain', 'remote_ip')}
-    </section>
-    <section className={card}>
-      <div className="mb-5 flex items-center gap-3"><ShieldCheck className="h-5 w-5 text-emerald-600" /><div><h3 className="font-bold text-neutral-900">Локальный DNS</h3><p className="mt-1 text-xs text-neutral-500">Используется для запросов, которые правила Happ отправляют напрямую.</p></div></div>
-      {dnsFields('domestic_type', 'domestic_domain', 'domestic_ip')}
-    </section>
-    <section className={card}>
-      <div className="grid gap-4 md:grid-cols-2">
+  return <PageLayout title="DNS" description="Настройки для профиля Happ. Изменения вступят в силу после обновления подписки." icon={Globe2} actions={(<div className="flex flex-wrap gap-2">
+      {dirty && <button className="ui-button ui-button-secondary" disabled={save.isPending} onClick={() => { setDraft(null); setNotice(null); }}>Отменить</button>}
+      <button disabled={save.isPending || !dirty} onClick={() => { setNotice(null); save.mutate(); }} className="ui-button ui-button-primary shrink-0">
+        {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : notice && !notice.error ? <Check className="h-4 w-4" /> : <Save className="h-4 w-4" />}
+        {save.isPending ? 'Сохранение…' : 'Сохранить DNS'}
+      </button>
+      </div>)}>
+    <div className="panel-grid">
+      {(['remote','domestic'] as const).map(key => {
+        const remote = key === 'remote';
+        const type = settings[`${key}_type`];
+        return <PanelCard key={key} icon={remote ? <Globe2/> : <ShieldCheck/>}
+          title={remote?'Удалённый DNS':'Локальный DNS'}
+          subtitle={remote?'Для трафика через прокси':'Для прямых подключений'}
+          facts={[['Протокол',type],['IP сервера',settings[`${key}_ip`]],...(type==='DoH'?[['Адрес DoH',settings[`${key}_domain`]] as [string,string]]:[])]}
+          onConfigure={save.isPending ? undefined : ()=>setEditing(key)}/>;
+      })}
+      <PanelCard icon={<Globe2/>} title="Обработка доменов" subtitle="Правила разрешения имён"
+        facts={[['Стратегия',settings.domain_strategy],['Fake DNS',settings.fake_dns?'Включён':'Выключен']]}
+        onConfigure={save.isPending ? undefined : ()=>setEditing('domains')}/>
+    </div>
+    {editing && <Drawer title={editing==='remote'?'Удалённый DNS':editing==='domestic'?'Локальный DNS':'Обработка доменов'} onClose={()=>setEditing(null)}>
+      {editing==='domains' ? (
+      <div className="grid gap-4">
         <label className={label}>Стратегия доменов
           <select className={input} value={settings.domain_strategy} onChange={event => update('domain_strategy', event.target.value as DnsSettings['domain_strategy'])}>
             <option value="AsIs">AsIs — передавать домен без разрешения</option>
@@ -97,19 +118,18 @@ const DnsPage: React.FC = () => {
             <option value="IPOnDemand">IPOnDemand — разрешать при проверке правил</option>
           </select>
         </label>
-        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[var(--line)] bg-[var(--soft)] p-4">
           <Switch label="Fake DNS" checked={settings.fake_dns} onChange={checked => update('fake_dns', checked)} />
-          <span><span className="block text-sm font-semibold text-neutral-800">Fake DNS</span><span className="mt-1 block text-xs leading-5 text-neutral-500">Подменять адреса виртуальными, чтобы запросы обрабатывались Xray.</span></span>
+          <span><span className="block text-sm font-semibold text-[var(--ink)]">Fake DNS</span><span className="mt-1 block text-[13px] leading-5 text-[color:color-mix(in_srgb,var(--muted)_72%,var(--ink))]">Подменять адреса виртуальными, чтобы запросы обрабатывались Xray.</span></span>
         </label>
       </div>
-    </section>
+      ) : editing==='remote' ? dnsFields('remote_type','remote_domain','remote_ip') : dnsFields('domestic_type','domestic_domain','domestic_ip')}
+      <div className="subscription-save mt-5"><button className="ui-button ui-button-primary" onClick={()=>setEditing(null)}>Готово</button></div>
+      <p className="mt-3 text-sm">После настройки нажмите «Сохранить DNS» на странице.</p>
+    </Drawer>}
     {notice && <div className={`rounded-xl border px-4 py-3 text-sm ${notice.error ? 'border-red-200 bg-red-50 text-red-700' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>{notice.text}</div>}
-    <div className="ui-actionbar">
-      <p className="text-xs leading-5 text-neutral-500">Профиль DNS передаётся Happ через заголовок подписки `routing`; ссылки VLESS остаются совместимыми с другими клиентами.</p>
-      <button disabled={save.isPending} onClick={() => { setNotice(null); save.mutate(); }} className="ui-button ui-button-primary shrink-0">
-        {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : notice && !notice.error ? <Check className="h-4 w-4" /> : <Save className="h-4 w-4" />}
-        {save.isPending ? 'Сохранение…' : 'Сохранить'}
-      </button>
+    <div className={dirty ? "ui-actionbar" : "sr-only"}>
+      <p className="text-[13px] leading-5 text-[color:color-mix(in_srgb,var(--muted)_72%,var(--ink))]">{dirty ? 'Есть несохранённые изменения' : 'Настройки DNS не меняют ссылки VLESS.'}</p>
     </div>
   </PageLayout>;
 };

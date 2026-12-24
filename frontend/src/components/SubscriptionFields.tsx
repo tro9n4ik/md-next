@@ -20,7 +20,7 @@ const SubscriptionFields: React.FC<{ value: SubscriptionValues; onChange: (value
       <input required type="datetime-local" value={value.date} onChange={event => change('date', event.target.value)} className={input} />
     </label>}
     </div><div className="space-y-3">
-    <label className="block text-sm font-medium text-neutral-700">Трафик на месяц
+    <label className="block text-sm font-medium text-neutral-700">{columns ? "Общий лимит на месяц" : "Трафик на месяц"}
       <select value={value.quotaGB === '' ? 'unlimited' : 'limited'} onChange={event => change('quotaGB', event.target.value === 'unlimited' ? '' : '100')} className={input}>
         <option value="unlimited">Без ограничений</option><option value="limited">Установить лимит</option>
       </select>
@@ -29,7 +29,7 @@ const SubscriptionFields: React.FC<{ value: SubscriptionValues; onChange: (value
       <input required type="number" min="0.001" step="any" max="8388607" value={value.quotaGB} onChange={event => change('quotaGB', event.target.value || '0')} className={input} />
     </label>}
     </div><div className="space-y-3">
-    <label className="block text-sm font-medium text-neutral-700">Обход БС: трафик на месяц
+    <label className="block text-sm font-medium text-neutral-700">{columns ? "Обход БС на месяц" : "Обход БС: трафик на месяц"}
       <select value={value.cdnQuotaGB === '' ? 'unlimited' : 'limited'} onChange={event => change('cdnQuotaGB', event.target.value === 'unlimited' ? '' : '10')} className={input}>
         <option value="unlimited">Без ограничений</option><option value="limited">{columns ? "Отдельный лимит" : "Установить отдельный лимит"}</option>
       </select>
@@ -38,7 +38,7 @@ const SubscriptionFields: React.FC<{ value: SubscriptionValues; onChange: (value
       <input required type="number" min="0.001" step="any" max="8388607" value={value.cdnQuotaGB} onChange={event => change('cdnQuotaGB', event.target.value || '0')} className={input} />
     </label>}
     </div>
-    <p className="text-xs text-neutral-500">Лимиты обновляются каждый месяц от даты создания клиента. Трафик CDN входит и в общий лимит. Исчерпание отдельного лимита отключает только обход БС. Продление подписки не обнуляет трафик.</p>
+    <p className="text-xs text-neutral-500">Продление не обнуляет трафик. Лимиты обновляются ежемесячно с даты создания клиента. Трафик обхода БС входит в общий лимит. Когда отдельный лимит исчерпан, отключается только обход БС.</p>
   </div>;
 };
 

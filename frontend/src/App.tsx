@@ -13,6 +13,7 @@ import { AuthContext, useCurrentUser } from './contexts/AuthContext';
 import type { CurrentUser } from './contexts/AuthContext';
 import { apiFetch } from './utils/api';
 
+const TrafficPage = lazy(() => import('./pages/TrafficPage'));
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const ClientsPage = lazy(() => import('./pages/ClientsPage'));
 const NodesPage = lazy(() => import('./pages/NodesPage'));
@@ -67,14 +68,14 @@ function ShellContent() {
 }
 const router = createHashRouter([{ element: <Shell />, children: [
   { path: '/account', element: <Navigate to="/settings/account" replace /> },
-  { path: '/', element: <DashboardPage /> }, { path: '/clients', element: <ClientsPage /> },
+  { path: '/', element: <DashboardPage /> }, { path: '/traffic', element: <TrafficPage /> }, { path: '/clients', element: <ClientsPage /> },
   { path: '/clients/new', element: <ClientsPage /> },
   { path: '/clients/:id/access', element: <ClientAccessPage /> }, { path: '/nodes', element: <NodesPage /> },
   { path: '/routing', element: <RoutingPage /> }, { path: '/warp', element: <WarpPage /> },
   { path: '/private-networks', element: <PrivateNetworksPage /> },
   { path: '/bypass', element: <BypassPage /> }, { path: '/protocols', element: <ProtocolsPage /> },
   { path: '/dns', element: <DnsPage /> }, { path: '/settings', element: <SettingsPage />, children: [
-    { index: true, element: <SettingsIndex /> },
+    { path: 'general', element: <SettingsIndex /> },
     { path: 'account', element: <AccountPage embedded /> },
     ...[
       { path: 'users', element: <UsersPage /> },

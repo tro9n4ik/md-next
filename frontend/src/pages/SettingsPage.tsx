@@ -1,17 +1,24 @@
-import { Activity, Archive, Globe, RefreshCw, Send, Settings2, ShieldCheck, Stethoscope, ScrollText, Users, BookOpen, ArrowUpRight } from 'lucide-react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { useState } from 'react';
+import { Activity, Archive, Globe, RefreshCw, Send, Settings2, ShieldCheck, Stethoscope, ScrollText, Users, ChevronRight } from 'lucide-react';
+import { Link, Outlet, useLocation } from 'react-router-dom';
 import PageLayout from '../components/ui/PageLayout';
 import { useCurrentUser } from '../contexts/AuthContext';
+const hints: Record<string,string> = {
+  general:'Параметры панели и подписок', users:'Роли и права доступа', telegram:'Управление ботом и уведомлениями',
+  placeholder:'Страница для посетителей домена', diagnostics:'Состояние служб и проверки', history:'Сбои и доступность узлов',
+  events:'Действия и ошибки по времени', backups:'Расписание, создание и восстановление',
+  update:'Версия и установка обновлений', migration:'Перенос на другой сервер', account:'Личные настройки и безопасность',
+};
 const groups = [
   { title: 'Панель', admin: true, sections: [
-  { path: '/settings', title: 'Основные', icon: Settings2, end: true },
+  { path: '/settings/general', title: 'Основные', icon: Settings2, end: true },
   { path: '/settings/users', title: 'Субадминистраторы', icon: Users },
   { path: '/settings/telegram', title: 'Telegram-бот', icon: Send },
   { path: '/settings/placeholder', title: 'Сайт-заглушка', icon: Globe },
   ] },
   { title: 'Обслуживание', admin: true, sections: [
     { path: '/settings/diagnostics', title: 'Диагностика', icon: Stethoscope },
-    { path: '/settings/history', title: 'История нод', icon: Activity },
+    { path: '/settings/history', title: 'История узлов', icon: Activity },
     { path: '/settings/events', title: 'Журнал событий', icon: ScrollText },
     { path: '/settings/backups', title: 'Резервные копии', icon: Archive },
     { path: '/settings/update', title: 'Обновление панели', icon: RefreshCw },
@@ -24,17 +31,27 @@ const groups = [
 
 export default function SettingsPage() {
   const isAdmin = useCurrentUser().role === 'admin';
-  const { pathname } = useLocation();
-  const visibleGroups = groups.filter(group => isAdmin || !group.admin);
-  const currentGroup = visibleGroups.find(group => group.sections.some(section => section.path === pathname)) ?? visibleGroups[0];
-  return <PageLayout title="Настройки" description="Управление панелью, обслуживание и безопасность аккаунта" icon={Settings2}>
-    <div className="settings-layout">
-      <nav aria-label="Разделы настроек" className="settings-navigation">
-        <div className="settings-category-row"><div className="settings-categories">{visibleGroups.map(group => <Link key={group.title} to={group.sections[0].path} className={`settings-category ${group === currentGroup ? 'is-active' : ''}`} aria-current={group === currentGroup ? 'true' : undefined}>{group.title}</Link>)}</div>
-        {isAdmin && <Link to="/wiki" className="settings-help"><BookOpen size={16} /><span>Помощь</span><ArrowUpRight size={14} /></Link>}</div>
-        <div className="settings-section-tabs">{currentGroup.sections.map(({ path, title, icon: Icon, ...options }) => <NavLink key={path} to={path} end={'end' in options && options.end} className={({ isActive }) => `settings-section-tab ${isActive ? 'is-active' : ''}`}><Icon size={16} /><span>{title}</span></NavLink>)}</div>
-      </nav>
-      <div className="settings-body"><Outlet /></div>
-    </div>
+  const [search,setSearch] = useState('');
+  const visibleGroups = groups.filter(group => isAdmin || !group.admin).map(group=>({
+    ...group, sections:group.sections.filter(item=>
+      [group.title,item.title,hints[item.path.split('/').pop()!]].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
+  })).filter(group=>group.sections.length);
+  const {pathname} = useLocation();
+  if (pathname.replace(/\/$/,'') !== '/settings') return <div className="page-layout settings-body"><Outlet /></div>;
+  return <PageLayout title="Настройки" description="" icon={Settings2}>
+    {isAdmin && <div className="filter-line">
+      <input className="ui-input" value={search} onChange={event=>setSearch(event.target.value)} type="search" aria-label="Поиск настроек" placeholder="Найти настройку по названию или задаче"/>
+      {search && <button className="panel-action" onClick={()=>setSearch('')}>Сбросить</button>}
+    </div>}
+    {!visibleGroups.length && <p role="status">Настройки не найдены</p>}
+    <nav className="settings-directory" aria-label="Разделы настроек">
+      {visibleGroups.map(group => <section key={group.title}>
+        <h2>{group.title}</h2>
+        <div className="panel-grid">
+          {group.sections.map(({path,title,icon:Icon}) =>
+            <Link key={path} to={path}><span className="panel-symbol"><Icon size={20}/></span><span className="section-name">{title}<small>{hints[path.split("/").pop()!]}</small></span><ChevronRight size={17}/></Link>)}
+        </div>
+      </section>)}
+    </nav>
   </PageLayout>;
 }

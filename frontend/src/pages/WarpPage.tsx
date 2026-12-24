@@ -1,3 +1,8 @@
+import { useConfirm } from '../contexts/ConfirmationContext';
+import Drawer from '../components/ui/Drawer';
+import { base, useOverview } from '../utils/nodeOverview';
+import { request as nodeRequest } from '../utils/operations';
+import { WarpNodes, type Result } from '../components/NodeInsights';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
@@ -18,6 +23,9 @@ async function request(path: string, method = 'GET', body?: unknown) {
 }
 export default function WarpPage() {
   const client = useQueryClient();
+  const confirm = useConfirm();
+  const [rotation, setRotation] = useState<{target:string; oldIp:string; newIp:string; changed:boolean} | null>(null);
+  const [selectedOnly,setSelectedOnly] = useState(false);
   const [notice, setNotice] = useState('');
   const [testResult, setTestResult] = useState<{target: string; trace: {ip: string; country: string; warp: string}} | null>(null);
   const status = useQuery<{enabled: boolean; paused?: boolean; ipv4_only: boolean; controls_ready: boolean; node_id: number | null; name: string; instruction?: string}>({queryKey: ['warp-status'], queryFn: () => request('status'), refetchInterval: 15000});
@@ -27,10 +35,24 @@ export default function WarpPage() {
   const target = `${status.data?.node_id}:${status.data?.ipv4_only}:${status.data?.enabled}`;
   const exitResult = testResult?.target === target ? testResult.trace : null;
   const toggle = useMutation({mutationFn: (enabled: boolean) => request('usage', 'PUT', {usage: enabled ? 'rules' : 'off'}), onSuccess: () => {setNotice('Настройки сохранены'); setTestResult(null); refresh();}, onError: (error: Error) => setNotice(error.message)});
-  const presetMutation = useMutation({mutationFn: ({key, action}: {key: string; action: string}) => request('presets/' + action, 'POST', {key}), onSuccess: () => {setNotice('Пресет сохранён'); refresh();}, onError: (error: Error) => setNotice(error.message)});
+  const presetMutation = useMutation({mutationFn: ({key, action}: {key: string; action: string}) => request('presets/' + action, 'POST', {key}), onSuccess: (_,change) => {setNotice((presets.data?.presets.find(p=>p.key===change.key)?.title || 'Пресет') + (change.action==='apply'?' · выбран':' · отключён')); refresh();}, onError: (error: Error) => setNotice(error.message)});
   const test = useMutation({mutationFn: async () => {setTestResult(null); const trace = await request('test', 'POST'); return {target, trace};}, onSuccess: data => {setTestResult(data); setNotice('');}, onError: (error: Error) => setNotice(error.message)});
   const ipv4 = useMutation({mutationFn: (ipv4_only: boolean) => request('ipv4', 'PUT', {ipv4_only}), onSuccess: () => {setNotice('Режим адресов сохранён для всех нод'); setTestResult(null); refresh();}, onError: (error: Error) => setNotice(error.message)});
-  const rotate = useMutation({mutationFn: () => request('rotate-ip', 'POST'), onSuccess: data => {setNotice(data.changed ? `IP изменён: ${data.old_ip} → ${data.new_ip}` : `WARP переподключён, Cloudflare оставил прежний IP: ${data.new_ip}`); setTestResult(null); refresh();}, onError: (error: Error) => setNotice(error.message)});
+  const rotate = useMutation({
+    mutationFn: async (expected: string) => {
+      const current = await status.refetch();
+      if (current.isError || !current.data?.controls_ready || !current.data.node_id || expected !== `${current.data.node_id}:${current.data.ipv4_only}:${current.data.enabled}`)
+        throw new Error('Узел изменился или недоступен. Проверьте выход и повторите действие.');
+      return request('rotate-ip', 'POST');
+    },
+    onMutate:()=>{setNotice('');setTestResult(null);setRotation(null);},
+    onSuccess:(data,expected)=>{
+      setRotation({target:expected,oldIp:data.old_ip,newIp:data.new_ip,changed:data.changed});
+      refresh();
+      void client.invalidateQueries({queryKey:['node-insights']});
+    },
+    onError:(error:Error)=>setNotice(error.message),
+  });
   const geminiToggle = useMutation({mutationFn: (enabled: boolean) => request('gemini/monitor', 'PUT', {enabled}), onSuccess: data => {client.setQueryData(['warp-gemini-monitor'], data); setNotice('Автопроверка Gemini ' + (data.enabled ? 'включена' : 'выключена'));}, onError: (error: Error) => setNotice(error.message)});
   const geminiCheck = useMutation({mutationFn: () => request('gemini/check', 'POST'), onSuccess: async () => {setNotice(''); await client.invalidateQueries({queryKey: ['warp-gemini-monitor']});}, onError: (error: Error) => setNotice(error.message)});
   const busy = toggle.isPending || presetMutation.isPending || test.isPending || ipv4.isPending || rotate.isPending || geminiToggle.isPending || geminiCheck.isPending;
@@ -45,8 +67,38 @@ export default function WarpPage() {
   const resultTitle = result?.status === 'google_region_ru' ? 'Google определяет выход как РФ' : result?.status === 'region_blocked' ? 'Региональный отказ Gemini'
     : result?.status === 'page_loaded' ? regionChecked ? `Регион Google: ${googleCode} · регионального отказа Gemini нет` : 'Страница Gemini открылась · регион Google не определён' : 'Результат проверки не определён';
   const resultBorder = result?.status === 'region_blocked' ? 'border-red-600' : regionChecked ? 'warp-region-checked' : 'border-amber-500';
+  const overview=useOverview();
+  const checkAll=useMutation({mutationFn:async()=>{
+    const results:Record<number,Result>={};
+    const failed:string[]=[];
+    // На сервере диагностика узлов выполняется последовательно.
+    for(const node of overview.data?.nodes ?? []){
+      try { results[node.id]=await nodeRequest<Result>(base+'/'+node.id+'/check',{},'POST'); }
+      catch { failed.push(node.name); }
+    }
+    return {results,failed};
+  }});
+  const [presetFilter, setPresetFilter] = useState('');
+  const services = (presets.data?.presets || []).filter(preset =>
+    (!selectedOnly || preset.state.total > 0) &&
+    [preset.title,...preset.domains].join(' ').toLowerCase().includes(presetFilter.trim().toLowerCase()));
+  const lastChange = rotation?.target === target ? rotation : null;
+  const cached = overview.data?.nodes.find(node=>node.id === status.data?.node_id)?.warp;
+  const cachedIp = cached?.ok && !rotate.isPending && !rotate.isError ? cached.ip : null;
+  const address = exitResult?.ip || lastChange?.newIp || cachedIp;
+  const canRotate = !!status.data?.node_id && status.data.controls_ready && !status.isError;
+  const changeIp = async () => {
+    if (!canRotate || busy || checkAll.isPending) return;
+    if (await confirm({title:'Сменить IP WARP?', tone:'warning', confirmText:'Переподключить',
+      description:`Узел «${status.data?.name}». Соединения через WARP могут прерваться. Cloudflare может сохранить прежний IP. Регистрация останется прежней.`})) rotate.mutate(target);
+  };
+
+  const [tools,setTools]=useState(false);
   return <div className="page-layout warp-page">
-    <header className="dashboard-heading"><div><div className="dashboard-eyebrow">ОТДЕЛЬНЫЙ ВЫХОД ДЛЯ ВАШИХ СЕРВИСОВ</div><h1>WARP</h1><p>Управляйте выходом через Cloudflare на активной ноде</p></div><div className="page-actions"><button className="ui-button ui-button-secondary" disabled={busy || status.isFetching || presets.isFetching || gemini.isFetching} onClick={() => { setTestResult(null); refresh(); }}><RefreshCw size={16} />Обновить</button></div></header>
+    <header className="dashboard-heading"><div><div className="dashboard-eyebrow">ОТДЕЛЬНЫЙ ВЫХОД ДЛЯ ВАШИХ СЕРВИСОВ</div><h1>WARP</h1></div><div className="page-actions"><button className="ui-button ui-button-secondary" onClick={()=>setTools(true)}>Дополнительно</button><button className="ui-button ui-button-primary" disabled={busy || checkAll.isPending || !overview.data?.nodes.length} onClick={()=>{setTestResult(null);refresh();checkAll.mutate()}}><RefreshCw size={16}/>{checkAll.isPending?'Проверяем…':'Проверить все'}</button></div></header>
+
+    {!!checkAll.data?.failed.length && <p role="status">Не удалось проверить узлы {checkAll.data.failed.join(', ')}</p>}
+
 
     <section data-autosave className="ui-card warp-hero">
       <div className="warp-hero-heading"><div className="warp-hero-identity"><span className="warp-cloud-icon"><Cloud size={30} strokeWidth={1.6} /></span><div><div className="warp-brand-label">CLOUDFLARE WARP</div><h2>{status.isError ? 'Состояние недоступно' : status.isPending ? 'Загрузка WARP…' : status.data?.paused ? 'WARP приостановлен' : status.data?.enabled ? 'WARP включён' : 'WARP выключен'}</h2><p>{status.data?.paused ? 'Прямой выход · пресеты WARP временно не применяются' : status.data?.enabled ? 'Выбранные сервисы используют отдельный выход' : status.data ? 'Включите WARP, чтобы применить выбранные сервисы' : 'Получаем настройки подключения'}</p></div></div><div className="warp-main-toggle"><span>{status.isError || !status.data ? 'Нет данных' : status.data.paused ? 'Приостановлен' : status.data.enabled ? 'Включён' : 'Выключен'}</span><Switch label="Включить WARP" checked={!!status.data?.enabled} disabled={busy || !status.data?.node_id || status.isError} onChange={value => toggle.mutate(value)} /></div></div>
@@ -59,22 +111,27 @@ export default function WarpPage() {
       {status.isError && <p role="alert" className="warp-inline-error">Не удалось загрузить состояние WARP. <button onClick={() => status.refetch()}>Повторить</button></p>}
     </section>
 
-    {notice && <p role="status" className="warp-notice">{notice}</p>}
+    {!tools && notice && <p role="status" className="warp-notice">{notice}</p>}
 
-    <WarpUplinkCard disabled={busy} onChanged={() => {setTestResult(null); refresh();}} />
+
 
     <div className="warp-main-grid">
       <section data-autosave className="ui-card warp-services">
-        <div className="warp-section-heading"><span className="warp-section-icon"><Sparkles size={20} /></span><div><h2>Сервисы через WARP</h2><p>Выберите, какой трафик направлять через Cloudflare</p></div><span className="warp-count">{presets.data ? enabledCount : '—'}</span></div>
+        <div className="warp-section-heading"><span className="warp-section-icon"><Sparkles size={20} /></span><div><h2>Пресеты WARP</h2><p>Переключатели сразу меняют правила маршрутизации</p></div></div>
         {presets.isError && <p role="alert" className="warp-inline-error">Не удалось загрузить пресеты. <button onClick={() => presets.refetch()}>Повторить</button></p>}
-        {presets.isLoading ? <p className="warp-loading"><Loader2 size={18} className="animate-spin" />Загружаем сервисы…</p> : <div className="warp-preset-grid">
-          {(presets.data?.presets || []).map(preset => {
+        {presets.data && <div className="filter-line">
+            <input type="search" className="ui-input" value={presetFilter} onChange={event=>setPresetFilter(event.target.value)} aria-label="Поиск сервисов WARP" placeholder="Сервис или домен"/>
+            <button type="button" className="ui-button ui-button-secondary" aria-pressed={selectedOnly} onClick={()=>setSelectedOnly(!selectedOnly)}>Выбранные · {enabledCount}</button>
+          </div>}
+          {presets.isLoading ? <p className="warp-loading"><Loader2 size={18} className="animate-spin" />Загружаем сервисы…</p> : <div className="warp-preset-grid">
+            {!!presets.data?.presets.length && !services.length && <p role="status">Ничего не найдено. <button className="warp-text-link" onClick={()=>{setSelectedOnly(false);setPresetFilter('')}}>Сбросить фильтры</button></p>}
+            {services.map(preset => {
             const applied = preset.state.total > 0;
             const Icon = preset.key === 'hill-climb-racing-2' ? Gamepad2 : preset.key === 'gemini' ? Sparkles : preset.key === 'claude' ? Bot : preset.key === 'chatgpt' ? Bot : Globe;
             return <article key={preset.key} className={`warp-preset-card ${applied ? 'warp-preset-selected' : ''}`}>
               <div className="warp-preset-top"><span className={`warp-preset-icon warp-preset-icon-${preset.key}`}><Icon size={22} strokeWidth={1.7} /></span><Switch label={preset.title} checked={applied} disabled={busy || presets.isFetching} onChange={enabled => presetMutation.mutate({key: preset.key, action: enabled ? 'apply' : 'remove'})} /></div>
               <h3>{preset.title}</h3><p className="warp-preset-state">{applied ? status.data?.paused ? 'Выбран · WARP приостановлен' : status.data?.enabled ? 'Выбран для WARP' : 'Выбран · WARP выключен' : 'Не выбран'}</p>
-              <details className="warp-preset-details"><summary>Подробнее <ChevronRight size={13} /></summary><p>{preset.description}</p><div className="warp-domain-list">{preset.domains.map(domain => <span key={domain}>{domain}</span>)}</div></details>
+              <details className="warp-preset-details"><summary>Домены · {preset.domains.length} <ChevronRight size={13} /></summary><p>{preset.description}</p><div className="warp-domain-list">{preset.domains.map(domain => <span key={domain}>{domain}</span>)}</div></details>
               {applied && preset.state.missing > 0 && <p className="warp-preset-warning">Набор правил неполный. Выключите и включите пресет для обновления.</p>}
             </article>;
           })}
@@ -84,17 +141,31 @@ export default function WarpPage() {
       </section>
 
       <section data-autosave className="ui-card warp-connection">
-        <div className="warp-section-heading"><span className="warp-section-icon"><Network size={20} /></span><div><h2>Подключение</h2><p>Выход и параметры сети</p></div></div>
-        <div className="warp-address"><span>Выходной IP</span><b>{exitResult?.ip || 'Ещё не проверен'}</b><p>{exitResult ? `Страна по Cloudflare: ${exitResult.country || '—'}` : 'Проверьте адрес текущего выхода WARP'}</p></div>
-        <button className="ui-button ui-button-secondary warp-check-button" disabled={busy || !status.data?.node_id} onClick={() => test.mutate()}>{test.isPending ? <><Loader2 size={15} className="animate-spin" />Проверяем…</> : <><Activity size={15} />Проверить IPv4</>}</button>
+        <div className="warp-section-heading"><span className="warp-section-icon"><Network size={20}/></span><div><h2>IP выхода WARP</h2><p>{status.data?.name || 'Активный узел не выбран'}</p></div></div>
+        <div className="warp-address"><span>{exitResult ? 'Результат проверки' : lastChange ? 'После переподключения' : 'Последний известный IP'}</span>
+          <b>{address || 'Нет данных'}</b>
+          <p>{exitResult ? 'Страна по Cloudflare: '+(exitResult.country || '—') : 'Проверьте IPv4, чтобы уточнить адрес'}</p>
+        </div>
+        <div className="warp-ip-actions">
+          <button type="button" className="ui-button ui-button-primary" disabled={busy || checkAll.isPending || !canRotate} onClick={changeIp}><RefreshCw size={16} className={rotate.isPending?'animate-spin':''}/>{rotate.isPending?'Переподключение…':'Сменить IP'}</button>
+        <button className="ui-button ui-button-secondary warp-check-button" disabled={busy || checkAll.isPending || !status.data?.node_id} onClick={() => test.mutate()}>{test.isPending ? <><Loader2 size={15} className="animate-spin" />Проверяем…</> : <><Activity size={15} />Проверить IPv4</>}</button>
+        </div>
+        {lastChange && <div role="status" className="warp-change-result">
+          <strong>{lastChange.changed?'IP изменён':'Cloudflare сохранил прежний IP'}</strong>
+          <div>Было · {lastChange.oldIp || '—'}</div><div>Стало · {lastChange.newIp || '—'}</div>
+        </div>}
+        <p className="warp-ip-note">Переподключение затронет только активный узел. Получение другого адреса не гарантируется.</p>
         {exitResult && <p role="status" className={`warp-exit-result ${exitResult.warp === 'on' || exitResult.warp === 'plus' ? 'warp-exit-confirmed' : ''}`}>WARP: {exitResult.warp === 'on' || exitResult.warp === 'plus' ? 'подтверждён' : exitResult.warp === 'off' ? 'выключен на проверочном выходе' : 'не проверен'}</p>}
         <div className="warp-connection-option"><div><h3>Только IPv4</h3><p>На всех нодах, включая резервные</p></div><Switch label="Только IPv4" checked={!!status.data?.ipv4_only} disabled={busy || !status.data?.controls_ready} onChange={value => ipv4.mutate(value)} /></div>
-        <div className="warp-rotation"><h3>Новый адрес выхода</h3><p>Переподключите WARP активной ноды, чтобы попробовать получить другой IP.</p><button className="ui-button ui-button-secondary" disabled={busy || !status.data?.controls_ready} onClick={() => rotate.mutate()}><RefreshCw size={15} />{rotate.isPending ? 'Переподключаем WARP…' : 'Сменить IP'}</button><small>Соединения через WARP могут прерваться; новый IP не гарантируется. Регистрация сохраняется.</small></div>
+
         {status.data?.node_id && !status.data.controls_ready && <p className="warp-inline-notice">Для смены IP и режима адресов установите служебный обработчик WARP на ноде.</p>}
         <Link to="/nodes" className="warp-text-link">Управление нодами <ArrowRight size={15} /></Link>
       </section>
     </div>
-
+    <WarpNodes batch={checkAll.data?.results} checking={checkAll.isPending} activeId={status.data?.node_id} disabled={busy || !canRotate} onRotate={()=>rotate.mutate(target)}/>
+    <Drawer open={tools} title="Канал WARP и автопроверка Gemini" busy={busy} onClose={()=>setTools(false)}>
+    <WarpUplinkCard disabled={busy} onChanged={() => {setTestResult(null); refresh();}} />
+    {notice && <p role="status" className="warp-notice">{notice}</p>}
     <section data-autosave className="ui-card warp-gemini">
       <div className="warp-section-heading"><span className="warp-section-icon warp-gemini-icon"><Sparkles size={21} /></span><div><h2>Автопроверка Gemini</h2><p>{gemini.isError ? 'Нет данных' : !gemini.data ? 'Загрузка…' : gemini.data.enabled ? status.data?.enabled ? 'Каждые 5 минут' : 'Ожидает включения WARP' : 'Только вручную'}</p></div><div className="warp-gemini-actions"><button className="ui-button ui-button-secondary" disabled={busy || !status.data?.enabled || !status.data?.node_id} onClick={() => geminiCheck.mutate()}>{geminiCheck.isPending ? 'Проверяем Gemini…' : 'Проверить Gemini'}</button><Switch label="Автопроверка Gemini" checked={!!gemini.data?.enabled} disabled={busy || !gemini.data || (!gemini.data.enabled && !status.data?.controls_ready)} onChange={enabled => geminiToggle.mutate(enabled)} /></div></div>
       {status.data && !status.data.enabled && <p className="warp-inline-notice">{status.data.paused ? 'При прямом выходе автопроверка приостановлена вместе с WARP.' : 'Пока WARP выключен, автопроверка приостановлена.'}</p>}
@@ -118,5 +189,6 @@ export default function WarpPage() {
         <p>Ручная проверка показывает результат и не переподключает WARP.</p>
       </details>
     </section>
+    </Drawer>
   </div>;
 }

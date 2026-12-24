@@ -108,9 +108,18 @@ html[data-theme="dark"] .access-section-content > .ui-card + .ui-card { border-c
 .access-setting-panel .ui-actionbar .ui-button { white-space: nowrap; }
 .access-card-description { font-size: 13px; line-height: 1.7; color: var(--muted); margin-top: 6px; }
 .access-conditions { margin-top: 24px; }
-.access-fields-columns { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; align-items: start; }
-.access-fields-columns > div { padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); min-width: 0; }
-.access-fields-columns > p { grid-column: 1 / -1; line-height: 1.8; }
+.clients-workspace .ui-drawer .subscription-editor { padding: 0; border: 0; background: transparent; }
+.subscription-editor { container-type: inline-size; }
+.access-fields-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px 16px; }
+.access-fields-columns > div { min-width: 0; }
+.access-fields-columns > div:first-child, .access-fields-columns > p { grid-column: 1 / -1; }
+.access-fields-columns > p { line-height: 1.65; color: var(--muted); }
+.access-fields-columns :is(select,input) { min-width: 0; max-width: 100%; min-height: 44px; margin-top: 6px; background: var(--surface); color: var(--ink); border-color: var(--line); }
+.subscription-save { display: flex; justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 16px; }
+@container (max-width: 480px) {
+  .access-fields-columns { grid-template-columns: minmax(0,1fr); gap: 14px; }
+  .subscription-save button { width: 100%; }
+}
 .access-setting-panel .client-exit-heading { align-items: start; gap: 12px; }
 .access-setting-panel .client-exit-icon, .access-setting-panel .client-exit-eyebrow { display: none; }
 .access-setting-panel .client-exit-heading h2 { margin-top: 0; }

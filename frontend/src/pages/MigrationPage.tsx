@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import PanelCard from '../components/ui/PanelCard';
+import Drawer from '../components/ui/Drawer';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRightLeft, CheckCircle2, CircleAlert, Clock3 } from 'lucide-react';
 import PageLayout from '../components/ui/PageLayout';
@@ -15,7 +18,11 @@ export default function MigrationPage() {
   const report = useQuery<Report>({queryKey: ['migration-source'], retry: false, refetchOnWindowFocus: false,
     queryFn: async () => { const response = await apiFetch('/api/v1/migration/source'); if (!response.ok) throw new Error('Не удалось проверить текущую установку'); return response.json(); }});
   const data = report.data;
-  return <PageLayout embedded title="Переезд на другой VPS" description="Подготовка переноса с сохранением клиентских подключений" icon={ArrowRightLeft}>
+  const [open,setOpen]=useState(false);
+  return <PageLayout embedded title="Переезд на VPS" description="Подготовка переноса с сохранением клиентских подключений" icon={ArrowRightLeft} actions={<button className="ui-button ui-button-primary" onClick={()=>setOpen(true)}>Проверить сервер</button>}>
+    <div className="panel-grid"><PanelCard title="Новый сервер" icon={<ArrowRightLeft/>} subtitle="Переезд на VPS"
+      facts={[['Клиентов',data?.counts.clients],['Порт SSH',22],['Перенос','Панель и настройки']]} onConfigure={()=>setOpen(true)}/></div>
+    <Drawer open={open} title="Новый сервер" onClose={()=>setOpen(false)}>
     <section className="ui-card ui-panel migration-intro"><div><span className="settings-section-label">ПЕРЕЕЗД В ДВА ДЕЙСТВИЯ</span><h3 className="ui-card-title mt-2">Подготовьте новый сервер и проверьте перенос</h3><p>Сначала мастер установит чистый проверенный билд, создаст зашифрованный бэкап и восстановит данные на новом VPS. Финальная синхронизация и активация выполняются после вашего подтверждения.</p></div></section>
     {report.isPending && <p role="status">Проверяем адреса и состав данных…</p>}
     {report.error && <p role="alert" className="client-form-error">{report.error.message}</p>}
@@ -26,5 +33,6 @@ export default function MigrationPage() {
       <section className="ui-card ui-panel"><h3 className="ui-card-title">Адреса подключений</h3><div className="migration-checks">{data.addresses.map(item => <div key={item.key}><Status status={item.status} /><div><b>{item.title}</b><code>{item.host || 'Адрес не задан'}</code><p>{item.message}</p></div></div>)}</div><p className="migration-note">Домен позволяет сохранить адрес подключения, но действующие соединения не переедут автоматически. Возможен короткий перерыв и переподключение.</p></section>
       <p className="migration-note">Рабочий сервер продолжает обслуживать подключения до финальной синхронизации. DNS переключается вручную после активации. Проверено: {new Date(data.checked_at).toLocaleString('ru-RU')}</p>
     </>}
+    </Drawer>
   </PageLayout>;
 }

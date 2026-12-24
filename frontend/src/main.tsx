@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import './index.css'
+import './styles/panel.css'
 import App from './App.tsx'
 import { FlagUrls } from './contexts/FlagUrls'
 
@@ -21,6 +22,8 @@ const queryClient = new QueryClient({
     },
   },
 })
+
+document.documentElement.dataset.theme = localStorage.getItem('theme') === 'light' ? 'light' : 'dark'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

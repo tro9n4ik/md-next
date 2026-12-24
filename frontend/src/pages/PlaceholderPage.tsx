@@ -1,3 +1,4 @@
+import PanelEditor from '../components/ui/PanelEditor';
 import { useConfirm } from '../contexts/ConfirmationContext';
 import { useEffect, useState } from 'react';
 import { FileCode2, RotateCcw, Shuffle, Upload } from 'lucide-react';
@@ -57,6 +58,8 @@ export default function PlaceholderPage() {
   // Изоляция HTML пользователя: без скриптов, сети, форм и доступа к панели.
   const safePreview = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">${preview}`;
   return <PageLayout embedded title="Сайт-заглушка" description="Публичная страница основного домена и загрузка собственного HTML" icon={FileCode2}><div id={scope} data-unsaved-controlled className="page-content placeholder-settings">
+    <div className="panel-grid"><PanelEditor title="Сайт-заглушка" icon={<FileCode2/>} subtitle="Сайт-заглушка" busy={busy}
+      facts={[['Файл',site?.filename],['Размер',site ? (site.size / 1024).toFixed(1)+' КБ':'—'],['Обновление',site?.updated_at && new Date(site.updated_at).toLocaleString('ru')]]}>
     {error && <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-700">{error}</p>}
     {message && <p role="status" className="rounded-xl bg-emerald-50 p-4 text-emerald-700">{message}</p>}
     <section className="ui-card ui-panel space-y-4"><h3 className="ui-card-title">Текущая страница</h3>
@@ -82,5 +85,6 @@ export default function PlaceholderPage() {
       <div className="placeholder-alternative"><div><h4>Создать библиотеку файлов</h4><p>Новое оформление и описание будут сгенерированы автоматически. Перед заменой потребуется подтверждение.</p></div><button className="ui-button ui-button-secondary" disabled={busy} onClick={async () => { if (await confirm({ title: 'Создать новую заглушку?', description: 'Текущая страница будет заменена новой библиотекой. Предыдущую можно будет восстановить.', confirmText: 'Создать заглушку' })) action('generate'); }}><Shuffle className="h-4 w-4" />Создать заглушку</button></div>
       <div className="placeholder-alternative"><div><h4>Восстановить предыдущую страницу</h4><p>{site?.can_restore ? 'Заменит текущую заглушку последней сохранённой версией.' : 'Действие станет доступно после первой замены страницы.'}</p></div><button className="ui-button ui-button-secondary" disabled={busy || !site?.can_restore} onClick={() => action('restore')}><RotateCcw className="h-4 w-4" />Восстановить страницу</button></div>
     </section>
+    </PanelEditor></div>
   </div></PageLayout>;
 }

@@ -1,7 +1,8 @@
+import PanelCard from '../components/ui/PanelCard';
 import { useConfirm } from '../contexts/ConfirmationContext';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Settings2 } from 'lucide-react';
+import { Plus, Users } from 'lucide-react';
 import Drawer from '../components/ui/Drawer';
 import Switch from '../components/ui/Switch';
 import { apiFetch } from '../utils/api';
@@ -73,7 +74,7 @@ export default function UsersPage() {
   const editing = accounts.data?.find(account => account.id === editingId);
   const createDirty = !!(username || password || viewAll || !canIssue || canDelete || canPause);
   return <>
-    <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="ui-card-title">Субадминистраторы</h2><p className="mt-1 text-sm text-neutral-500">Учётные записи и права на работу с клиентами</p></div><button className="ui-button ui-button-primary" onClick={() => { setNotice(''); setCreating(true); }}><Plus size={17} />Добавить субадминистратора</button></div>
+    <div className="flex flex-wrap items-center justify-between gap-3"><div><h1>Субадминистраторы</h1><p className="sr-only">Учётные записи и права на работу с клиентами</p></div><button className="ui-button ui-button-primary" onClick={() => { setNotice(''); setCreating(true); }}><Plus size={17} />Добавить субадминистратора</button></div>
     {creating && <Drawer title="Новый субадминистратор" busy={create.isPending} dirty={createDirty} onClose={async () => { if (!createDirty || await confirm({ title: 'Закрыть форму?', description: 'Учётная запись не будет создана. Введённые данные будут потеряны.', confirmText: 'Закрыть форму', cancelText: 'Продолжить заполнение', tone: 'warning' })) { setCreating(false); setUsername(''); setPassword(''); setViewAll(false); setCanIssue(true); setCanDelete(false); setCanPause(false); } }}><section className="space-y-4">
       <p className="mt-4 text-sm text-neutral-500">Права на выдачу, удаление и приостановку подписок задаются отдельно. Настройки панели и изменение условий клиентов доступны только администратору. Отзыв выдачи не отключает уже полученные клиентами ссылки.</p>
       <form className="mt-4 space-y-4" onSubmit={event => { event.preventDefault(); create.mutate(); }}>
@@ -92,11 +93,14 @@ export default function UsersPage() {
       {notice && <p role="alert" className="text-sm text-red-700">{notice}</p>}
     </section></Drawer>}
       {!creating && notice && <p role="status" className="text-sm text-neutral-600">{notice}</p>}
-    <section className="ui-card ui-panel space-y-4">
+    <section className="mt-5 space-y-4">
       {accounts.isLoading && <p>Загрузка…</p>}
       {accounts.isError && <p role="alert">Не удалось загрузить учётные записи. <button onClick={() => accounts.refetch()} className="underline">Повторить</button></p>}
       {accounts.data?.length === 0 && <p className="text-sm text-neutral-500">Субадминистраторы ещё не созданы.</p>}
-      <div className="divide-y divide-neutral-100">{accounts.data?.map(account => <article key={account.id} className="flex flex-wrap items-center justify-between gap-3 py-4 first:pt-0 last:pb-0"><div className="min-w-0"><h3 className="break-words text-sm font-semibold">{account.username}</h3><p className="mt-1 text-xs text-neutral-500">{account.view_all_clients ? 'Все клиенты' : 'Только свои клиенты'} · 2FA {account.totp_enabled ? 'включена' : 'выключена'}</p></div><div className="flex items-center gap-3"><span className={`text-xs ${account.is_active ? 'text-emerald-700' : 'text-neutral-500'}`}>{account.is_active ? 'Активен' : 'Отключён'}</span><button className="ui-button ui-button-secondary" aria-label={`Настроить ${account.username}`} onClick={() => setEditingId(account.id)}><Settings2 size={16} />Настроить</button></div></article>)}</div>
+      <div className="panel-grid">{accounts.data?.map(account => <PanelCard key={account.id} title={account.username}
+       icon={<Users/>} subtitle="Субадминистраторы" facts={[['Клиенты',account.view_all_clients?'Все клиенты':'Только свои клиенты'],
+       ['2FA',account.totp_enabled?'Включена':'Выключена'],['Доступ',account.is_active?'Активен':'Отключён']]}
+       onConfigure={()=>setEditingId(account.id)}/>)}</div>
     </section>
     {editing && <AccountEditor key={editing.id} account={editing} refresh={refresh} onClose={() => setEditingId(null)} />}
   </>;

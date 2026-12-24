@@ -14,7 +14,7 @@ type PageLayoutProps = {
 /** Общая ширина, заголовок и вертикальный ритм всех страниц панели. */
 export default function PageLayout({ title, description, icon: Icon, children, actions, embedded }: PageLayoutProps) {
   if (embedded) return <section className="settings-content">
-    <header className="settings-content-heading"><div><h2><Icon size={20} aria-hidden="true" />{title}</h2><p>{description}</p></div>{actions}</header>
+    <header className="settings-content-heading"><div><h1>{title}</h1>{description && <p className="flow-description">{description}</p>}</div>{actions}</header>
     <div className="page-content">{children}</div>
   </section>;
   return <div className="page-layout">
@@ -25,7 +25,7 @@ export default function PageLayout({ title, description, icon: Icon, children, a
       <div className="page-heading-row">
         <div className="page-heading">
           <div className="page-icon"><Icon size={23} strokeWidth={1.7} aria-hidden="true" /></div>
-          <div className="min-w-0"><h1>{title}</h1><p>{description}</p></div>
+          <div className="min-w-0"><h1>{title}</h1>{description && <p className="flow-description">{description}</p>}</div>
         </div>
         {actions && <div className="page-actions">{actions}</div>}
       </div>
