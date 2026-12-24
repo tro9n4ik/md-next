@@ -559,3 +559,8 @@ html[data-theme] .dashboard-page .dashboard-middle { align-items:stretch }
 .protocol-editor .protocol-tabs{gap:6px;flex-wrap:wrap}
 .protocol-editor .protocol-tabs button{padding:10px 16px;border-radius:10px}
 .protocols-page .panel-pair:first-child{border-top:0}
+
+.app-sidebar .sidebar-brand:has(.sidebar-version) { padding-inline:4px; gap:6px; font-size:16px; white-space:nowrap }
+.sidebar-version { color:#74efc8; background:#00ae8126; border-radius:7px; padding:3px 6px; font-size:12px; font-weight:600; letter-spacing:0; line-height:1.35 }
+.private-preview-note { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; font-size:14px; line-height:1.5; color:var(--ink); padding:14px 18px; border:1px solid var(--line); background:var(--soft); border-radius:14px }
+.private-preview-note strong { color:var(--accent); font-weight:600 }
