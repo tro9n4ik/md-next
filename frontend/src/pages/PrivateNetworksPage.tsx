@@ -84,6 +84,7 @@ export default function PrivateNetworksPage() {
     finally { setBusy(false); }
   }
   return <PageLayout title="Приватные сети" description="Домашние ресурсы через ваш VPN" icon={Network} actions={<><a className="ui-button ui-button-secondary" href={agentDownload} target="_blank" rel="noreferrer"><Download size={16} />Скачать агент</a><button className="ui-button ui-button-secondary" onClick={() => query.refetch()}><RefreshCw size={16} />Обновить</button>{data?.available && <button className="ui-button ui-button-primary" onClick={openCreate}><Plus size={16} />Добавить устройство</button>}</>}>
+    <p className="private-preview-note"><strong>Экспериментальный раздел</strong> Функции приватных сетей ещё в разработке и могут измениться.</p>
     {query.isLoading && <div className="ui-card ui-panel text-sm text-neutral-500">Загружаем приватную сеть…</div>}
     {query.error && <div role="alert" className="ui-card ui-panel text-red-600">{query.error.message}</div>}
     {data && !data.available && <PrivateNetworkSetup />}
