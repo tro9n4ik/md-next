@@ -51,11 +51,27 @@ async def collect_networks():
         await db.commit()
 
 
-async def network_summary(db, clients):
+async def connection_summary(db, clients):
     from app.models.setting import Setting
-    rows = await db.scalars(select(Setting).where(Setting.key.like('ops.runtime.network.%')))
-    states = {row.key: json.loads(row.value) for row in rows}
-    return {c.id: public_network(states.get(f'ops.runtime.network.{c.id}', {}), c) for c in clients}
+    keys = [f'ops.runtime.{kind}.{c.id}' for c in clients for kind in ('network', 'devices')]
+    states = {}
+    for start in range(0, len(keys), 900):
+        rows = await db.scalars(select(Setting).where(Setting.key.in_(keys[start:start + 900])))
+        for row in rows:
+            try:
+                state = json.loads(row.value)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(state, dict):
+                states[row.key] = state
+
+    result = {}
+    for client in clients:
+        network = public_network(states.get(f'ops.runtime.network.{client.id}', {}), client)
+        devices = valid_devices(states.get(f'ops.runtime.devices.{client.id}', {}), client)
+        device = {k: devices[0].get(k) for k in ('system', 'app', 'at')} if devices else None
+        result[client.id] = {'network': network, 'last_device': device}
+    return result
 
 
 async def last_network(db, client):
@@ -82,9 +98,15 @@ def identity(client):
 
 async def recent_devices(db, client):
     state = await read(db, f'runtime.devices.{client.id}', {})
-    if state.get('identity') != identity(client):
+    return valid_devices(state, client)
+
+
+def valid_devices(state, client):
+    if state.get('identity') != identity(client) or not isinstance(state.get('items'), list):
         return []
-    return [d for d in state['items'] if d['at'] > time.time() - 30 * 86400]
+    cutoff = time.time() - 30 * 86400
+    return [d for d in state['items'] if isinstance(d, dict)
+            and isinstance(d.get('at'), (int, float)) and d['at'] > cutoff]
 
 
 async def remember_device(db, client, family, agent, ip):

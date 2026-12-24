@@ -199,10 +199,10 @@ async def get_clients(
         for c in clients
     ]
     if is_admin and clients:
-        from app.services.client_devices import network_summary
-        networks = await network_summary(db, clients)
+        from app.services.client_devices import connection_summary
+        summaries = await connection_summary(db, clients)
         for row in result:
-            row['network'] = networks.get(row['id'])
+            row.update(summaries[row['id']])
     if sort == "online":
         activity_order = {"online": 0 if order == "desc" else 1,
                           "offline": 1 if order == "desc" else 0, "unknown": 2}
