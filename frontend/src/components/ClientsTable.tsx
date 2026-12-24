@@ -25,9 +25,15 @@ import type { ExitRoute } from '../utils/clientExit';
 import type { ClientLimits, SubscriptionValues } from '../utils/subscriptions';
 
 type Profile = { id: number; kind: string; is_enabled: boolean };
+const appLabels: Record<string,string> = {
+  happ:'Happ', karing:'Karing', hiddify:'Hiddify', v2rayng:'v2rayNG', streisand:'Streisand',
+  shadowrocket:'Shadowrocket', 'sing-box':'sing-box', clashmeta:'Clash Meta', clash:'Clash',
+};
+
 type Client = ClientLimits & {
   id: number; name: string; phone?: string; email?: string; is_active: boolean;
   traffic_total: number; traffic_limit: number; traffic_up: number; traffic_down: number; profiles: Profile[];
+  last_device?: {system:string; app:string; at:number} | null;
   network?: {country?: string; city?: string; provider?: string; at:number} | null;
   connection_status: 'online' | 'offline' | 'unknown'; connected_protocols: string[];
   can_delete: boolean; can_pause: boolean; can_change_group: boolean;
@@ -84,12 +90,10 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
     const timer = setTimeout(() => setNotice(''), 3500);
     return () => clearTimeout(timer);
   }, [notice]);
-  const [systems, setSystems] = useState<Record<number,string>>({});
   const profiles = async (id: number) => {
     const response = await apiFetch(`/api/v1/clients/${id}/profiles`);
     if (!response.ok) throw new Error(await responseError(response, 'Нет доступа к подписке'));
-    const data = await response.json() as {subscription_url:string; devices?: {system:string; app:string}[]};
-    if (isAdmin) setSystems(prev => ({...prev,[id]:data.devices?.[0]?.system || 'Нет данных'}));
+    const data = await response.json() as {subscription_url:string};
     return data;
   };
   const qr = useQuery({
@@ -299,8 +303,9 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
           const protocols=client.profiles.filter(p=>p.is_enabled).map(p=>translateProfile(p.kind));
           const route=client.exit_route;
           const geo=[cityName(client.network),client.network?.provider].filter(Boolean).join(' · ');
-          const device=systems[client.id] || queryClient.getQueryData<{devices?:{system:string}[]}>(['clientProfiles',client.id])?.devices?.[0]?.system;
-          const Device=device && /windows|linux|mac/i.test(device) ? Monitor : Smartphone;
+          const device=client.last_device;
+          const Device=/windows|linux|mac/i.test(device?.system || '') ? Monitor : Smartphone;
+          const deviceName=[device?.system, device && appLabels[device.app]].filter(Boolean).join(' · ');
           return <article className="person" key={client.id} aria-label={client.name}>
             <div className="flex top">
               <i className={'avatar a'+(client.id%3)}>{client.name.trim().split(/\s+/).slice(0,2).map(w=>w.charAt(0)).join('').toUpperCase()}</i>
@@ -323,9 +328,14 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
               </span>
               <span title={protocols.join(', ')}>{client.connected_protocols?.length && online ? translateProfile(client.connected_protocols[0]) : protocols[0] || '—'}{protocols.length>1 && ' +'+(protocols.length-1)}</span>
             </div>
-            <div className="flex line"><Device />{device || (isAdmin
-              ? <button className="pick" onClick={()=>profiles(client.id).catch(()=>setNotice('Не удалось получить устройство'))}>Устройство</button>
-              : 'Нет данных')}<span className="geo" title={client.network?.at ? new Date(client.network.at*1000).toLocaleString('ru') : undefined}><MapPin />{geo || 'Сеть неизвестна'}</span></div>
+            {isAdmin && <>
+              <div className="flex line"><Device />Устройство
+                <span className="right" title={device?.at ? 'Обновление подписки · '+new Date(device.at*1000).toLocaleString('ru') : undefined}>{deviceName || 'Нет данных'}</span>
+              </div>
+              <div className="flex line"><MapPin />Сеть
+                <span className="right" title={client.network?.at ? 'Последняя сеть · '+new Date(client.network.at*1000).toLocaleString('ru') : undefined}>{geo || 'Нет данных'}</span>
+              </div>
+            </>}
             {isAdmin && <div className="flex line"><Globe2 />Узел выхода
               <button className={'pick right '+(route && !['healthy','direct'].includes(route.status) ? 'warn' : '')} aria-label={'Изменить выход клиента '+client.name} onClick={()=>setPanel({id:client.id,mode:'exit'})}>
                 {route?.mode==='node' && <span className="sr-only">Своя нода</span>}
