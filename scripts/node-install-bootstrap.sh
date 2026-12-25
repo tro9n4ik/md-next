@@ -22,7 +22,10 @@ trap 'rm -f -- "$job/install.sh"; rmdir -- "$job" 2>/dev/null || true' EXIT
 base64 -d >"$job/install.sh" <<'MDNEXT_PAYLOAD'
 __INSTALLER_BASE64__
 MDNEXT_PAYLOAD
-printf '%s  %s\n' '__INSTALLER_SHA256__' "$job/install.sh" | sha256sum -c - >/dev/null
+printf '%s  %s\n' '__INSTALLER_SHA256__' "$job/install.sh" | sha256sum -c - >/dev/null || {
+    echo 'Файл установщика повреждён. Повторите загрузку.' >&2
+    exit 1
+}
 # Токен находится только в закрытом файле, а не в аргументах процессов/unit.
 systemctl stop "$unit" 2>/dev/null || true
 systemctl reset-failed "$unit" 2>/dev/null || true

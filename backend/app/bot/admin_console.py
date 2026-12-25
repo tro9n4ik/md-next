@@ -657,7 +657,8 @@ async def invite_command(message, actor, token):
     parsed = urlsplit(origin)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
         raise ValueError("Не задан HTTPS-адрес панели (PANEL_PUBLIC_URL). Откройте приглашение в панели.")
-    command = "curl -fsSL " + shlex.quote(origin + "/api/v1/nodes/join?" + urlencode({"token": token})) + " | bash"
+    url = shlex.quote(origin + "/api/v1/nodes/join?" + urlencode({"token": token, "part": 0}))
+    command = '(f=$(mktemp) || exit 1; trap \'rm -f -- "$f"\' EXIT; curl -q -fsSL --max-redirs 0 --connect-timeout 8 --max-time 20 --retry 2 --retry-all-errors --retry-delay 1 -o "$f" ' + url + ' || { echo \'Не удалось скачать загрузчик. Проверьте доступ к панели и срок приглашения.\' >&2; exit 1; }; bash "$f")'
     await draw(message, actor, "Установка ноды", "Выполните на сервере новой ноды:\n\n<code>" + escape(command) + "</code>",
                [[("← Ноды", "section", ("nodes", 0))]])
 
