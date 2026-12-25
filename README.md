@@ -24,6 +24,8 @@ curl -fsSL https://raw.githubusercontent.com/tro9n4ik/md-next/main/scripts/boots
 
 ## Как выглядит панель
 
+Демонстрации интерфейса: **3.0.3**
+
 ### Обзор сети
 
 ![Обзор сети на демонстрационных данных](docs/assets/dashboard-demo.jpg)
