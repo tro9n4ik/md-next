@@ -1,4 +1,4 @@
-import { Gauge } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, ChevronDown, Gauge, RefreshCw } from 'lucide-react';
 import { formatChannelSpeed } from '../utils/channelSpeed';
 import { note, type Controls, type Result } from '../utils/useNodeSpeed';
 
@@ -36,25 +36,32 @@ export function SpeedCard({id,speed,enabled}:{id:number;speed:Controls;enabled:b
   const results=history.filter((h):h is Result=>'to_node' in h);
   const peak=Math.max(1,...results.flatMap(h=>[h.to_node,h.to_panel]));
   const position=speed.pending.indexOf(id);
-  return <div className="mb-4 text-sm">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <span>Тест TCP · Xray</span>
+  const quality = (value?:number, unit='мс') => value==null?'—':value.toLocaleString('ru-RU',{maximumFractionDigits:1})+' '+unit;
+  return <section className="node-test" aria-label="Замер скорости">
+    <div className="node-test-head">
+      <div><strong>Скорость TCP</strong><small>Xray{latest && ' · '+date(latest.at)}</small></div>
       <button type="button" className="panel-action" disabled={!enabled||speed.busy} onClick={()=>speed.start(id)}>
-        {position===0?'Идёт замер…':position>0?'В очереди':'Проверить скорость'}
+        <RefreshCw size={15} aria-hidden="true"/>
+        {position===0?'Идёт замер…':position>0?'В очереди':latest?'Повторить':'Проверить скорость'}
       </button>
     </div>
-    {latest && <small>{date(latest.at)}</small>}
     {latest && ('error' in latest ? <p role="status">{latest.error}</p> : <>
-      <div className="panel-pair"><span>Панель → узел</span><strong>{formatChannelSpeed(latest.to_node)}</strong></div>
-      <div className="panel-pair"><span>Узел → панель</span><strong>{formatChannelSpeed(latest.to_panel)}</strong></div>
-      <small>Пинг {latest.rtt??'—'} мс · Джиттер {latest.jitter??'—'} мс · Потери {latest.loss??'—'} %</small>
-      {latest.warning && <p className="text-amber-600">Скорость упала более чем на 30% с прошлого замера.</p>}
+      <div className="node-rates">
+        <div><span><ArrowUpRight size={17}/>Панель → узел</span><strong>{formatChannelSpeed(latest.to_node)}</strong></div>
+        <div><span><ArrowDownLeft size={17}/>Узел → панель</span><strong>{formatChannelSpeed(latest.to_panel)}</strong></div>
+      </div>
+      <dl className="node-quality" title="По пяти ICMP-запросам во время последнего теста">
+        <div><dt>Пинг</dt><dd>{quality(latest.rtt)}</dd></div>
+        <div><dt>Джиттер</dt><dd>{quality(latest.jitter)}</dd></div>
+        <div><dt>Потери</dt><dd>{quality(latest.loss,'%')}</dd></div>
+      </dl>
+      {latest.warning && <p>Скорость упала более чем на 30% с прошлого замера.</p>}
     </>)}
-    {history.length>0 && <details className="mt-2">
-      <summary className="cursor-pointer">История · {history.length}</summary>
+    {history.length>0 && <details>
+      <summary>История замеров · {history.length}<ChevronDown size={16}/></summary>
       <div className="max-h-56 overflow-y-auto">
         {[...history].reverse().map(h=><div key={h.at} className="py-2">
-          <small>{date(h.at)}</small>
+          <small className="block mb-1">{date(h.at)}</small>
           {'error' in h?h.error:([['К узлу',h.to_node],['К панели',h.to_panel]] as const).map(([label,value],i)=>
             <div key={label}>{label} · {formatChannelSpeed(value)}
               <div className={i?'h-1 bg-sky-500':'h-1 bg-emerald-500'} style={{width:value/peak*100+'%'}}/>
@@ -62,5 +69,5 @@ export function SpeedCard({id,speed,enabled}:{id:number;speed:Controls;enabled:b
         </div>)}
       </div>
     </details>}
-  </div>;
+  </section>;
 }

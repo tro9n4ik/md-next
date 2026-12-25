@@ -1,4 +1,4 @@
-import { Settings2 as NodeSettings, Check as NodeCheck, ArrowRight as SelectNode } from 'lucide-react';
+import { Settings2 as NodeSettings, ArrowRight as SelectNode } from 'lucide-react';
 import { SpeedCard, SpeedControls } from './NodeSpeed';
 import { useNodeSpeed, recentSpeed } from '../utils/useNodeSpeed';
 import { ChannelLoad } from './NodeInsights';
@@ -480,25 +480,26 @@ const AdminNodesManager: React.FC = () => {
         const info=overview.data?.nodes.find(n=>n.id===node.id);
         const selected=route?.active_node?.id === node.id;
         return <li key={node.id} className="panel-box">
-          <div className="panel-top">
+          <div className="node-heading">
             <span className="panel-symbol"><CountryFlag code={node.country_code}/></span>
-            <div><h3>{node.name}</h3><small className={selected?'route-active':''}>
-              {node.status!=='healthy' ? node.status==='disabled'?'Выключен':'Недоступен' : selected?'Активный узел':'Резервный узел'}
-            </small></div>
+            <div><h3>{node.name} · {cityName(info?.geo) || 'Город неизвестен'}</h3>
+              <span>{node.host || 'Скрыт политикой доступа'}</span>
+            </div>
+            <span className="node-role" data-state={node.status!=='healthy'?'down':selected?'active':'reserve'}>
+              {node.status!=='healthy' ? node.status==='disabled'?'Выключен':'Недоступен' : selected?'Активный':'Резерв'}
+            </span>
           </div>
-          <dl>
-          <div className="panel-pair"><dt>Город</dt><dd>{cityName(info?.geo) || '—'}</dd></div>
-          <div className="panel-pair"><dt>Адрес</dt><dd>{node.host || 'Скрыт политикой доступа'}</dd></div>
-          <div className="panel-pair"><dt>Задержка</dt><dd>{node.ping_ms != null ? node.ping_ms+' мс' : '—'}</dd></div>
-          <div className="panel-pair"><dt>Протокол</dt><dd>{node.protocol?.toUpperCase() || '—'}</dd></div>
-          </dl>
+          <div className="node-transport">
+            <span>Протокол <b>{node.protocol?.toUpperCase() || '—'}</b></span>
+            <span>Пинг сейчас <b>{node.ping_ms != null ? node.ping_ms+' мс' : '—'}</b></span>
+          </div>
           <ChannelLoad id={node.id} capacity={overview.data?.policy.capacity[node.id]}
             measured={recentSpeed(speed.data?.history[node.id]??[])}/>
           <SpeedCard id={node.id} speed={speed} enabled={node.is_enabled}/>
           <footer>
-            <button type="button" className="panel-action" onClick={()=>activeNodeMutation.mutate(node.id)}
-              disabled={selected || !node.is_enabled || node.status!=='healthy' || activeNodeMutation.isPending || !!routeNotice || !!nodesNotice || !route}
-              aria-label={selected?'Активный узел':`Сделать активной: ${node.name}`}>{selected?<><NodeCheck size={16}/>Активный</>:<><SelectNode size={16}/>Выбрать</>}</button>
+            {!selected && <button type="button" className="panel-action" onClick={()=>activeNodeMutation.mutate(node.id)}
+              disabled={!node.is_enabled || node.status!=='healthy' || activeNodeMutation.isPending || !!routeNotice || !!nodesNotice || !route}
+              aria-label={`Сделать активной: ${node.name}`}><SelectNode size={16}/>Выбрать</button>}
             <button className="ui-button ui-button-secondary" onClick={()=>setConfigId(node.id)}><NodeSettings size={16}/>Настроить</button>
           </footer>
           {configId===node.id && <Drawer title={node.name} onClose={()=>setConfigId(undefined)}>
