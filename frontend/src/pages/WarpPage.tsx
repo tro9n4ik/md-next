@@ -1,3 +1,4 @@
+import { useServiceRoutes } from '../utils/serviceRoutes';
 import { useConfirm } from '../contexts/ConfirmationContext';
 import Drawer from '../components/ui/Drawer';
 import { base, useOverview } from '../utils/nodeOverview';
@@ -29,9 +30,10 @@ export default function WarpPage() {
   const [notice, setNotice] = useState('');
   const [testResult, setTestResult] = useState<{target: string; trace: {ip: string; country: string; warp: string}} | null>(null);
   const status = useQuery<{enabled: boolean; paused?: boolean; ipv4_only: boolean; controls_ready: boolean; node_id: number | null; name: string; instruction?: string}>({queryKey: ['warp-status'], queryFn: () => request('status'), refetchInterval: 15000});
+  const serviceRoutes = useServiceRoutes();
   const presets = useQuery<{presets: WarpPreset[]}>({queryKey: ['warp-presets'], queryFn: () => request('presets')});
   const gemini = useQuery<GeminiMonitorState>({queryKey: ['warp-gemini-monitor'], queryFn: () => request('gemini/monitor'), refetchInterval: 15000});
-  const refresh = () => { client.invalidateQueries({queryKey: ['warp-status']}); client.invalidateQueries({queryKey: ['warp-presets']}); client.invalidateQueries({queryKey: ['warp-gemini-monitor']}); client.invalidateQueries({queryKey: ['warp-uplink']}); client.invalidateQueries({queryKey: ['routingRules']}); };
+  const refresh = () => { void serviceRoutes.refetch(); client.invalidateQueries({queryKey: ['warp-status']}); client.invalidateQueries({queryKey: ['warp-presets']}); client.invalidateQueries({queryKey: ['warp-gemini-monitor']}); client.invalidateQueries({queryKey: ['warp-uplink']}); client.invalidateQueries({queryKey: ['routing_rules']}); };
   const target = `${status.data?.node_id}:${status.data?.ipv4_only}:${status.data?.enabled}`;
   const exitResult = testResult?.target === target ? testResult.trace : null;
   const toggle = useMutation({mutationFn: (enabled: boolean) => request('usage', 'PUT', {usage: enabled ? 'rules' : 'off'}), onSuccess: () => {setNotice('Настройки сохранены'); setTestResult(null); refresh();}, onError: (error: Error) => setNotice(error.message)});
@@ -56,7 +58,9 @@ export default function WarpPage() {
   const geminiToggle = useMutation({mutationFn: (enabled: boolean) => request('gemini/monitor', 'PUT', {enabled}), onSuccess: data => {client.setQueryData(['warp-gemini-monitor'], data); setNotice('Автопроверка Gemini ' + (data.enabled ? 'включена' : 'выключена'));}, onError: (error: Error) => setNotice(error.message)});
   const geminiCheck = useMutation({mutationFn: () => request('gemini/check', 'POST'), onSuccess: async () => {setNotice(''); await client.invalidateQueries({queryKey: ['warp-gemini-monitor']});}, onError: (error: Error) => setNotice(error.message)});
   const busy = toggle.isPending || presetMutation.isPending || test.isPending || ipv4.isPending || rotate.isPending || geminiToggle.isPending || geminiCheck.isPending;
-  const enabledCount = presets.data?.presets.filter(preset => preset.state.total > 0).length || 0;
+  const assigned = serviceRoutes.data?.routes;
+  const usesWarp = (preset:WarpPreset) => assigned?.[preset.key] ? assigned[preset.key]==='warp' : preset.state.total > 0;
+  const enabledCount = presets.data?.presets.filter(usesWarp).length || 0;
   const result = gemini.data?.result;
   const countryCode = result?.country?.toUpperCase();
   const countryName = countryCode && /^[A-Z]{2}$/.test(countryCode)
@@ -80,7 +84,7 @@ export default function WarpPage() {
   }});
   const [presetFilter, setPresetFilter] = useState('');
   const services = (presets.data?.presets || []).filter(preset =>
-    (!selectedOnly || preset.state.total > 0) &&
+    (!selectedOnly || usesWarp(preset)) &&
     [preset.title,...preset.domains].join(' ').toLowerCase().includes(presetFilter.trim().toLowerCase()));
   const lastChange = rotation?.target === target ? rotation : null;
   const cached = overview.data?.nodes.find(node=>node.id === status.data?.node_id)?.warp;
@@ -119,6 +123,7 @@ export default function WarpPage() {
       <section data-autosave className="ui-card warp-services">
         <div className="warp-section-heading"><span className="warp-section-icon"><Sparkles size={20} /></span><div><h2>Пресеты WARP</h2><p>Переключатели сразу меняют правила маршрутизации</p></div></div>
         {presets.isError && <p role="alert" className="warp-inline-error">Не удалось загрузить пресеты. <button onClick={() => presets.refetch()}>Повторить</button></p>}
+        {assigned?.gemini && assigned.gemini!=='warp' && <p className="warp-ip-note">Gemini идёт в обход WARP. Автопроверка Gemini приостановлена.</p>}
         {presets.data && <div className="filter-line">
             <input type="search" className="ui-input" value={presetFilter} onChange={event=>setPresetFilter(event.target.value)} aria-label="Поиск сервисов WARP" placeholder="Сервис или домен"/>
             <button type="button" className="ui-button ui-button-secondary" aria-pressed={selectedOnly} onClick={()=>setSelectedOnly(!selectedOnly)}>Выбранные · {enabledCount}</button>
@@ -126,13 +131,14 @@ export default function WarpPage() {
           {presets.isLoading ? <p className="warp-loading"><Loader2 size={18} className="animate-spin" />Загружаем сервисы…</p> : <div className="warp-preset-grid">
             {!!presets.data?.presets.length && !services.length && <p role="status">Ничего не найдено. <button className="warp-text-link" onClick={()=>{setSelectedOnly(false);setPresetFilter('')}}>Сбросить фильтры</button></p>}
             {services.map(preset => {
-            const applied = preset.state.total > 0;
+            const applied = usesWarp(preset);
+            const fixed = assigned?.[preset.key];
             const Icon = preset.key === 'hill-climb-racing-2' ? Gamepad2 : preset.key === 'gemini' ? Sparkles : preset.key === 'claude' ? Bot : preset.key === 'chatgpt' ? Bot : Globe;
             return <article key={preset.key} className={`warp-preset-card ${applied ? 'warp-preset-selected' : ''}`}>
-              <div className="warp-preset-top"><span className={`warp-preset-icon warp-preset-icon-${preset.key}`}><Icon size={22} strokeWidth={1.7} /></span><Switch label={preset.title} checked={applied} disabled={busy || presets.isFetching} onChange={enabled => presetMutation.mutate({key: preset.key, action: enabled ? 'apply' : 'remove'})} /></div>
-              <h3>{preset.title}</h3><p className="warp-preset-state">{applied ? status.data?.paused ? 'Выбран · WARP приостановлен' : status.data?.enabled ? 'Выбран для WARP' : 'Выбран · WARP выключен' : 'Не выбран'}</p>
+              <div className="warp-preset-top"><span className={`warp-preset-icon warp-preset-icon-${preset.key}`}><Icon size={22} strokeWidth={1.7} /></span><Switch label={preset.title} checked={applied} disabled={!!fixed || busy || presets.isFetching} onChange={enabled => presetMutation.mutate({key: preset.key, action: enabled ? 'apply' : 'remove'})} /></div>
+              <h3>{preset.title}</h3><p className="warp-preset-state">{fixed ? <a href="#/routing">{fixed==='warp' ? 'WARP' : fixed==='direct' ? 'Прямой выход' : 'Отдельный узел'} · Изменить маршрут</a> : applied ? status.data?.paused ? 'Выбран · WARP приостановлен' : status.data?.enabled ? 'Выбран для WARP' : 'Выбран · WARP выключен' : 'Не выбран'}</p>
               <details className="warp-preset-details"><summary>Домены · {preset.domains.length} <ChevronRight size={13} /></summary><p>{preset.description}</p><div className="warp-domain-list">{preset.domains.map(domain => <span key={domain}>{domain}</span>)}</div></details>
-              {applied && preset.state.missing > 0 && <p className="warp-preset-warning">Набор правил неполный. Выключите и включите пресет для обновления.</p>}
+              {!fixed && applied && preset.state.missing > 0 && <p className="warp-preset-warning">Набор правил неполный. Выключите и включите пресет для обновления.</p>}
             </article>;
           })}
         </div>}

@@ -179,6 +179,11 @@ class GeminiMonitor:
         enabled = await db.get(Setting, ENABLED_KEY, populate_existing=True)
         if automatic and not (enabled and enabled.value == "true"):
             return {"status": "disabled", "message": "Автопроверка выключена."}
+        if automatic:
+            from app.services.service_routes import KEY, decode_routes
+            routes = await db.get(Setting, KEY, populate_existing=True)
+            if routes and decode_routes(routes.value).get("gemini", "warp") != "warp":
+                return {"status": "skipped", "message": "Для Gemini выбран выход без WARP."}
         target = await WarpService.target(db)
         from app.services.node_uplink import get_uplink_port
         uplink_port = await get_uplink_port(db)
