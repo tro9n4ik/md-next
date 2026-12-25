@@ -1,4 +1,6 @@
 import { Settings2 as NodeSettings, Check as NodeCheck, ArrowRight as SelectNode } from 'lucide-react';
+import { SpeedCard, SpeedControls } from './NodeSpeed';
+import { useNodeSpeed, recentSpeed } from '../utils/useNodeSpeed';
 import { ChannelLoad } from './NodeInsights';
 import {cityName} from '../utils/location';
 import {useOverview} from '../utils/nodeOverview';
@@ -146,6 +148,7 @@ const AdminNodesManager: React.FC = () => {
   const [now, setNow] = useState(Date.now);
 
   const overview = useOverview();
+  const speed = useNodeSpeed();
   const nodesQuery = useQuery({
     queryKey: ['nodes'],
     ...panelPolling<NodeData[]>('/api/v1/nodes'),
@@ -466,6 +469,7 @@ const AdminNodesManager: React.FC = () => {
       {nodesNotice && <p role="status" className="mb-3 text-sm text-amber-700">{nodesNotice} <button className="underline" onClick={() => reloadNodes()}>Повторить</button></p>}
       {nodesLoading && !nodesNotice && <p className="text-sm text-neutral-500">Загрузка нод…</p>}
       {nodesQuery.data && !nodesNotice && !nodes.length && <p className="py-5 text-sm text-neutral-500">Узлы ещё не подключены. Добавьте ноду по одноразовому приглашению.</p>}
+      {nodes.length > 0 && <SpeedControls speed={speed}/>}
       {nodes.length > 0 && <div className="filter-line">
         <input type="search" className="ui-input" aria-label="Поиск узлов" placeholder="Название, код страны или протокол" value={nodeSearch} onChange={event=>setNodeSearch(event.target.value)}/>
         <button type="button" className="ui-button ui-button-secondary" aria-pressed={issuesOnly} onClick={()=>setIssuesOnly(!issuesOnly)}>Только с проблемами</button>
@@ -488,7 +492,9 @@ const AdminNodesManager: React.FC = () => {
           <div className="panel-pair"><dt>Задержка</dt><dd>{node.ping_ms != null ? node.ping_ms+' мс' : '—'}</dd></div>
           <div className="panel-pair"><dt>Протокол</dt><dd>{node.protocol?.toUpperCase() || '—'}</dd></div>
           </dl>
-          <ChannelLoad id={node.id}/>
+          <ChannelLoad id={node.id} capacity={overview.data?.policy.capacity[node.id]}
+            measured={recentSpeed(speed.data?.history[node.id]??[])}/>
+          <SpeedCard id={node.id} speed={speed} enabled={node.is_enabled}/>
           <footer>
             <button type="button" className="panel-action" onClick={()=>activeNodeMutation.mutate(node.id)}
               disabled={selected || !node.is_enabled || node.status!=='healthy' || activeNodeMutation.isPending || !!routeNotice || !!nodesNotice || !route}

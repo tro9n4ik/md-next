@@ -478,6 +478,8 @@ async def join_node_script(token: str, request: Request, db: AsyncSession = Depe
     content = content.replace('TOKEN_INJECTED="__TOKEN__"', f'TOKEN_INJECTED={shlex.quote(token)}')
     content = content.replace('TRANSPORT_INJECTED="__TRANSPORT__"', f'TRANSPORT_INJECTED={shlex.quote(invite.transport)}')
     import base64
+    with open(os.path.join(os.path.dirname(script_path), "node-speed.sh"), "rb") as speed_source:
+        content = content.replace("__NODE_SPEED_SOURCE__", base64.b64encode(speed_source.read()).decode())
     control_path = os.path.join(os.path.dirname(script_path), "warp-node-control.py")
     with open(control_path, "rb") as control_source:
         content = content.replace("__WARP_CONTROL_SOURCE__", base64.b64encode(control_source.read()).decode())

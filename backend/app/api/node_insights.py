@@ -1,23 +1,60 @@
 """Настройки мониторинга и диагностика только для администратора."""
 import asyncio
+import json
 import time
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import select, func
 from app.api.auth import require_admin
 from app.db.database import get_db
 from app.models.event import Event
+from app.models.setting import Setting
 from app.models.node import Node
 from app.models.operations import NodeMetric, NodeSample
 from app.services.cluster import get_failover_settings
 from app.services.crypto import encrypt_secret
 from app.services.node_policy import Policy
+from app.services import node_speed
 from app.services.node_monitor import read, write, location, warp_check, egress, packet_loss
 from app.services.node_uplink import get_uplink_port
 from app.services.watchdog import WatchdogService
 
 router = APIRouter(prefix='/api/v1/node-insights',dependencies=[Depends(require_admin)])
 diagnostics_lock = asyncio.Lock()
+
+
+class SpeedSchedule(BaseModel):
+    hour: int | None = Field(ge=0, le=23, strict=True)
+
+
+@router.get('/speed')
+async def speed_status(db=Depends(get_db)):
+    ids = await node_speed.enabled_ids(db)
+    keys = {f'ops.speed.{i}': i for i in ids}
+    rows = await db.scalars(select(Setting).where(Setting.key.in_(keys)))
+    history = {keys[row.key]: json.loads(row.value) for row in rows}
+    return {'hour': await read(db, 'speed_hour'), 'pending': list(node_speed.pending),
+            'history': history}
+
+
+@router.put('/speed')
+async def speed_schedule(plan: SpeedSchedule, db=Depends(get_db)):
+    await write(db, 'speed_hour', plan.hour)
+    await db.commit()
+    return plan
+
+
+@router.post('/speed', status_code=202)
+async def speed_start(tasks: BackgroundTasks, node_id: int | None = Query(None, gt=0), db=Depends(get_db)):
+    async with node_speed.lock:
+        if node_speed.pending:
+            raise HTTPException(409, 'Дождитесь окончания замера')
+        ids = await node_speed.enabled_ids(db)
+        if not ids or (node_id is not None and node_id not in ids):
+            raise HTTPException(404, 'Нет доступных узлов для замера')
+        node_speed.pending.extend(ids if node_id is None else [node_id])
+        tasks.add_task(node_speed.run_batch)
+        return {'pending': list(node_speed.pending)}
 
 
 class BackupPlan(BaseModel):

@@ -1,3 +1,4 @@
+import { measuredLoad, channelMbps, formatChannelSpeed } from '../utils/channelSpeed';
 import Switch from './ui/Switch';
 import { Database } from 'lucide-react';
 import { useConfirm } from '../contexts/ConfirmationContext';
@@ -12,7 +13,7 @@ import { request } from '../utils/operations';
 
 import {base, useOverview, type NodeInfo, type Slot, type Policy, type Plan, type Warp, type Overview} from '../utils/nodeOverview';
 const field = 'rounded-lg border border-neutral-200 bg-transparent px-3 py-2 text-sm';
-type Metric = {at:number;up?:number;down?:number;load?:number;loss?:number;warp?:number};
+type Metric = {at:number;up?:number|null;down?:number|null;seconds?:number|null;load?:number|null;loss?:number;warp?:number};
 export type Result = {node_id:number;connected:boolean;latency:number;egress?:[boolean,number];warp?:Warp;loss?:number;at:number};
 const reasons:Record<string,string> = {manual:'Вручную',schedule:'Расписание',quality:'Качество канала',failback:'Возврат на основную',node_unhealthy:'Сбой узла',all_nodes_unhealthy:'Нет доступных узлов',route_unset:'Запуск маршрута'};
 const formatTime = (ts:number) => new Date(ts*1000).toLocaleString('ru-RU');
@@ -34,11 +35,19 @@ function Chart({points,title,unit,color}:{points:{at:number;value?:number|null}[
   </figure>;
 }
 
-export function ChannelLoad({id}:{id:number}){
+export function ChannelLoad({id,capacity,measured}:{id:number;capacity?:number;measured?:{to_node:number;to_panel:number}}){
   const metrics=useQuery({queryKey:['node-metrics',id,24],queryFn:()=>request<Metric[]>(base+'/'+id+'/metrics?hours=24'),refetchInterval:60000});
-  const load=metrics.data?.at(-1)?.load;
-  return <div className="channel-load"><span title="Среднее за последние 15 минут">Загрузка канала</span><span>{load == null ? '—' : Math.round(load)+' %'}</span>
-    <div><i style={{width:Math.max(0,Math.min(100,load??0))+'%'}}/></div></div>;
+  const latest=metrics.data?.at(-1);
+  const speed=channelMbps(latest);
+  const relative=!capacity && !!measured;
+  const load=relative ? measuredLoad(latest,measured) : latest?.load;
+  const message=metrics.isPending?'Загрузка…':metrics.isError?'Ошибка запроса':'Нет замеров';
+  return <div className="channel-load">
+    <span title="Средняя скорость Xray за последние 15 минут по более загруженному направлению">Канал · 15 мин</span>
+    <span>{speed==null?message:formatChannelSpeed(speed)}{load!=null && ' · '+Math.round(load)+' %'}</span>
+    {relative && load!=null && <small className="col-span-full">Относительно теста скорости за последние 7 дней</small>}
+    {load!=null && <div><i style={{width:Math.max(0,Math.min(100,load))+'%'}}/></div>}
+  </div>;
 }
 
 function Details({node}:{node:NodeInfo}) {
@@ -71,7 +80,9 @@ function Details({node}:{node:NodeInfo}) {
     </div>
     {metrics.isLoading?<p>Загружаю статистику…</p>:metrics.error?<p role="alert">{metrics.error.message}</p>:<div className="grid gap-3 sm:grid-cols-2">
       <Chart title="Трафик Xray" unit="МиБ" color="#059669" points={data.map(p=>({at:p.at,value:p.up==null?null:(p.up+(p.down??0))/1024**2}))}/>
-      <Chart title="Загрузка канала" unit="%" color="#0284c7" points={data.map(p=>({at:p.at,value:p.load}))}/>
+      {data.some(p=>p.load!=null)
+        ? <Chart title="Загрузка канала" unit="%" color="#0284c7" points={data.map(p=>({at:p.at,value:p.load}))}/>
+        : <Chart title="Скорость Xray" unit="Мбит/с" color="#0284c7" points={data.map(p=>({at:p.at,value:channelMbps(p)}))}/>}
       <Chart title="Потери ICMP" unit="%" color="#d97706" points={data.map(p=>({at:p.at,value:p.loss}))}/>
       <Chart title="Успешные проверки WARP" unit="%" color="#0d9488" points={data.map(p=>({at:p.at,value:p.warp==null?null:p.warp*100}))}/>
     </div>}
@@ -98,6 +109,7 @@ function PolicyEditor({overview,expanded=false,onDraft}:{overview:Overview;expan
         <label className="flex items-center gap-2"><input type="checkbox" checked={!!p.recover_warp} onChange={e=>edit({recover_warp:e.target.checked})}/>Восстанавливать WARP на активной ноде</label>
         <p>После трёх сбоев подряд при рабочем VPN. Не чаще раза в 30 минут и до трёх раз за 6 часов вместе с проверками Gemini.</p>
         <p>Проверять выбранные ноды каждые три минуты. После двух одинаковых результатов об изменении статуса сообщит Telegram, если включены уведомления о сбоях нод.</p>
+        <p>Для расчёта загрузки в процентах укажите скорость канала по тарифу хостера. Без неё панель использует последний успешный замер за 7 дней. Если замеров нет, видна только скорость трафика Xray.</p>
         {overview.nodes.map(n=><div key={n.id} className="flex flex-wrap items-center justify-between gap-2">
           <label><input type="checkbox" checked={p.warp_ids.includes(n.id)} onChange={e=>edit({warp_ids:e.target.checked?[...p.warp_ids,n.id]:p.warp_ids.filter(id=>id!==n.id)})}/> WARP · {n.name}</label>
           <label>Мбит/с <input type="number" min={1} max={1000000} className={field+' w-32'} placeholder="Скорость" value={p.capacity[n.id]??''}

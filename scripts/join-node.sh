@@ -421,6 +421,25 @@ run_step "Создание конфигурации VLESS Reality" configure_xra
 run_step "Проверка конфигурации и запуск Xray" verify_and_start_xray
 run_step "Настройка выбранного управляющего канала" install_kedrlink
 
+# Отдельный процесс сохраняет строгую проверку ошибок внутри node-speed.sh.
+install_node_speed() (
+  set -o pipefail
+  local source='__NODE_SPEED_SOURCE__'
+  export MD_NEXT_PACKAGES_READY=1
+  if [[ "$source" == __NODE_SPEED_* ]]; then
+    [[ -n "${BASH_SOURCE[0]:-}" ]] || return 1
+    bash "$(dirname "${BASH_SOURCE[0]}")/node-speed.sh" node
+  else
+    printf '%s' "$source" | base64 -d | bash -s -- node
+  fi
+)
+
+if install_node_speed >> "$LOG_FILE" 2>&1; then
+  echo 'Замер скорости: служба iperf3 запущена на 127.0.0.1:40003.'
+else
+  echo "Замер скорости: не удалось запустить iperf3. Нода подключена. Подробности: $LOG_FILE." >&2
+fi
+
 install_warp_control() {
   local temporary
   temporary=$(mktemp) || return 1
