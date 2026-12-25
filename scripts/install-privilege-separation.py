@@ -93,6 +93,22 @@ def verify_copies():
             raise RuntimeError('Unsafe helper ownership or permissions: '+name)
 
 
+def ensure_speed_client():
+    # При обновлении install.sh не выполняется. Не задерживаем запуск панели из-за apt.
+    script = ROOT / 'scripts/node-speed.sh'
+    if shutil.which('iperf3'):
+        return
+    if not script.is_file() or script.is_symlink():
+        print('Нет штатного скрипта установки iperf3.')
+        return
+    try:
+        command('systemd-run', '--no-block', '--collect', '--unit=md-next-speed-client',
+                '--property=RuntimeMaxSec=600', '--setenv=NEEDRESTART_MODE=l',
+                '/bin/bash', str(script), 'panel')
+    except (OSError, subprocess.CalledProcessError):
+        print('Не удалось запустить установку iperf3. Выполните bash scripts/node-speed.sh panel.')
+
+
 def main():
     if os.geteuid() != 0: raise RuntimeError('Root required')
     for binary in ('sudo', 'visudo'):
@@ -190,6 +206,8 @@ def main():
                 raise RuntimeError('Backend did not become ready after privilege migration')
         # These processes import backend code too; reload only owned services.
         command('/usr/bin/python3',str(LIB/'private-network-setup.py'),'refresh-services','--maintenance-held')
+        if '--configure-only' in sys.argv:
+            ensure_speed_client()
         print('BACKEND_MOVED_TO_MD_NEXT', backup)
     except Exception:
         command('systemctl', 'stop', 'md-next-backend')
