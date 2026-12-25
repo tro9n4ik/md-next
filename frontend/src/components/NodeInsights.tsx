@@ -1,4 +1,4 @@
-import { measuredLoad, channelMbps, formatChannelSpeed } from '../utils/channelSpeed';
+import { formatLoad, measuredLoad, channelMbps, formatChannelSpeed } from '../utils/channelSpeed';
 import Switch from './ui/Switch';
 import { Database } from 'lucide-react';
 import { useConfirm } from '../contexts/ConfirmationContext';
@@ -40,13 +40,15 @@ export function ChannelLoad({id,capacity,measured}:{id:number;capacity?:number;m
   const latest=metrics.data?.at(-1);
   const speed=channelMbps(latest);
   const relative=!capacity && !!measured;
-  const load=relative ? measuredLoad(latest,measured) : latest?.load;
+  const reference=capacity ? {to_node:capacity,to_panel:capacity} : measured;
+  const load=reference ? measuredLoad(latest,reference) : latest?.load;
   const message=metrics.isPending?'Загрузка…':metrics.isError?'Ошибка запроса':'Нет замеров';
   return <div className="channel-load">
-    <span title="Средняя скорость Xray за последние 15 минут по более загруженному направлению">Канал · 15 мин</span>
-    <span>{speed==null?message:formatChannelSpeed(speed)}{load!=null && ' · '+Math.round(load)+' %'}</span>
-    {relative && load!=null && <small className="col-span-full">Относительно теста скорости за последние 7 дней</small>}
-    {load!=null && <div><i style={{width:Math.max(0,Math.min(100,load))+'%'}}/></div>}
+    <span title="Средняя скорость Xray по более загруженному направлению">Канал за 15 мин</span>
+    <strong>{speed==null?message:formatChannelSpeed(speed)}{load!=null && <em>{formatLoad(load)}</em>}</strong>
+    {load!=null && <div title={relative?'По последнему успешному тесту за 7 дней':'По заданной скорости канала'}>
+      <i style={{width:Math.max(0,Math.min(100,load))+'%',minWidth:load>0?3:0}}/>
+    </div>}
   </div>;
 }
 

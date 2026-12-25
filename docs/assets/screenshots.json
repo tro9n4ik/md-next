@@ -1,6 +1,6 @@
 {
   "version": "3.0.3",
-  "compatible_versions": ["3.0.4", "3.0.5", "3.0.6"],
+  "compatible_versions": ["3.0.4", "3.0.5", "3.0.6", "3.0.7"],
   "source_base_commit": "51bc23b4482fd431d4a3c9095a228cbee3417f80",
   "demo": true,
   "generated_from_worktree": true,
