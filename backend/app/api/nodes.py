@@ -444,7 +444,7 @@ async def revoke_node_invite(
     return None
 
 @router.get("/join", dependencies=[Depends(limit_node_registration)])
-async def join_node_script(token: str, request: Request, db: AsyncSession = Depends(get_db)):
+async def join_node_script(token: str, request: Request, db: AsyncSession = Depends(get_db), part: Optional[int] = None):
     """
     Публичный эндпоинт, отдающий bash-скрипт подключения для валидного одноразового токена
     curl -sSL https://panel.domain.ru/api/v1/nodes/join?token=XYZ | bash
@@ -494,7 +494,24 @@ async def join_node_script(token: str, request: Request, db: AsyncSession = Depe
     payload = content.encode("utf-8")
     bootstrap = bootstrap.replace("__INSTALLER_BASE64__", base64.b64encode(payload).decode())
     bootstrap = bootstrap.replace("__INSTALLER_SHA256__", hashlib.sha256(payload).hexdigest())
-    return PlainTextResponse(bootstrap, media_type="text/plain", headers={"Cache-Control": "no-store"})
+    headers = {"Cache-Control": "no-store"}
+    if part is None:
+        return PlainTextResponse(bootstrap, headers=headers)
+
+    data = bootstrap.encode()
+    size = 8192
+    count = (len(data) + size - 1) // size
+    if not 0 <= part <= count:
+        raise HTTPException(400, "Нет такой части установщика")
+    if part:
+        return PlainTextResponse(data[(part - 1) * size:part * size], headers=headers)
+
+    from urllib.parse import urlencode
+    url = panel_url.rstrip("/") + "/api/v1/nodes/join?" + urlencode({"token": token})
+    with open(os.path.join(os.path.dirname(script_path), "node-download.sh"), encoding="utf-8") as source:
+        loader = source.read()
+    loader = loader.replace("__COUNT__", str(count)).replace("__SHA256__", hashlib.sha256(data).hexdigest())
+    return PlainTextResponse(loader.replace("__URL__", shlex.quote(url)), headers=headers)
 
 @router.post("/register", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_node_registration)])
 async def register_node(node_data: NodeRegister, db: AsyncSession = Depends(get_db)):

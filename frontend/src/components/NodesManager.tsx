@@ -326,7 +326,7 @@ const AdminNodesManager: React.FC = () => {
   });
 
   const joinCommand = generatedInvite
-    ? `curl -sSL ${window.location.origin}/api/v1/nodes/join?token=${generatedInvite.token} | bash`
+    ? `(f=$(mktemp) || exit 1; trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --max-redirs 0 --connect-timeout 8 --max-time 20 --retry 2 --retry-all-errors --retry-delay 1 -o "$f" "${window.location.origin}/api/v1/nodes/join?token=${encodeURIComponent(generatedInvite.token)}&part=0" || { echo 'Не удалось скачать загрузчик. Проверьте доступ к панели и срок приглашения.' >&2; exit 1; }; bash "$f")`
     : '';
 
   const handleCopyCommand = async () => {
