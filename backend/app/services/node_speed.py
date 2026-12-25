@@ -76,7 +76,7 @@ async def measure(node_id):
         history = await read(db, f'speed.{node_id}', [])
     try:
         if not find_command('iperf3'):
-            raise MeasurementError('Установите iperf3 на сервере панели.')
+            raise MeasurementError('Клиент iperf3 на панели пока недоступен. После обновления дождитесь установки. Журнал на сервере панели — journalctl -u md-next-speed-client.')
         result = await ping(node.host)
         result.update(await test_node_proxy(node, 0, transfer, control=True,
                                             speed_test=True, uplink_port=uplink))
