@@ -1,3 +1,4 @@
+import json
 import logging
 from typing import List
 
@@ -10,6 +11,8 @@ from pydantic import BaseModel
 from app.api.auth import require_admin
 from app.db.database import get_db
 from app.models.node import Node
+from app.models.setting import Setting
+from app.services.service_routes import KEY, SERVICES, decode_routes, service_rules
 from app.models.routing import RoutingRule
 from app.schemas.routing import RoutingRuleCreate, RoutingRuleResponse
 from app.services.client_service import ClientService
@@ -108,3 +111,56 @@ async def apply_routing_rules(db: AsyncSession = Depends(get_db)):
         logger.error("Не удалось применить маршрутизацию Xray основного сервера: %s", message)
         raise HTTPException(status_code=code, detail=f"Не удалось применить правила маршрутизации: {message}")
     return {"success": True, "message": "Правила маршрутизации применены к Xray основного сервера"}
+
+
+async def _services(db):
+    row = await db.get(Setting, KEY)
+    usage = await db.get(Setting, "warp.usage")
+    from app.services.warp import WarpService
+    target = await WarpService.target(db)
+    return {
+        "routes": decode_routes(row.value) if row else {},
+        "warp": bool(usage and usage.value != "off" and target["node_id"]),
+        "services": [{"key": key, "title": title, "domains": domains}
+                     for key, (title, domains) in SERVICES.items()],
+    }
+
+
+@router.get("/services")
+async def get_service_routes(db: AsyncSession = Depends(get_db)):
+    return await _services(db)
+
+
+class ServiceChange(BaseModel):
+    # Передаю только изменённые назначения. auto снимает закрепление.
+    changes: dict[str, str]
+    previous: dict[str, str]
+
+
+@router.put("/services")
+async def update_service_routes(data: ServiceChange, db: AsyncSession = Depends(get_db)):
+    from app.services.cluster import _route_lock
+    if not data.changes or not data.changes.keys() <= SERVICES.keys():
+        raise HTTPException(422, "Неизвестный сервис")
+    async with _route_lock:
+        state = await _services(db)
+        routes = state["routes"]
+        if routes != data.previous:
+            raise HTTPException(409, "Назначения уже изменились. Обновите страницу.")
+        nodes = {n.id: n for n in (await db.scalars(select(Node))).all()}
+        for key, target in data.changes.items():
+            if target == "auto":
+                routes.pop(key, None)
+                continue
+            valid = {"direct", "warp"} | {f"node-{i}" for i in nodes}
+            if target not in valid or service_rules({key: target}, nodes, state["warp"])[0]["outboundTag"] == "block":
+                raise HTTPException(422, "Выбранный узел или WARP недоступен")
+            routes[key] = target
+        await db.merge(Setting(key=KEY, value=json.dumps(routes)))
+        await db.flush()
+        success, _ = await ClientService.sync_xray_clients(db)
+        if not success:
+            await db.rollback()
+            raise HTTPException(502, "Не удалось применить маршруты сервисов")
+        await db.commit()
+        return state

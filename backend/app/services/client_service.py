@@ -80,7 +80,8 @@ class ClientService:
             elif profile.kind == "hysteria2" and profile.auth:
                 hysteria_clients.append({"auth": profile.auth, "email": email})
 
-        stored_settings = (await db.execute(select(Setting).where(Setting.key.in_(["warp.usage", "warp.proxy_port", "warp.node_id", "warp.node_port"])))).scalars().all()
+        from app.services.service_routes import KEY, decode_routes, service_rules
+        stored_settings = (await db.execute(select(Setting).where(Setting.key.in_([KEY, "warp.usage", "warp.proxy_port", "warp.node_id", "warp.node_port"])))).scalars().all()
         setting_values = {item.key: item.value for item in stored_settings}
         warp_usage = setting_values.get("warp.usage", "off")
         use_stored_node = active_node is _USE_STORED_ACTIVE_NODE
@@ -121,6 +122,12 @@ class ClientService:
             common_rules = [to_xray_rule(rule, nodes_by_id) for rule in routing_rules]
             xray_routing_rules = await build_adblock_rules(db, profiles, kinds)
             xray_routing_rules += build_client_exit_rules(profiles, kinds, nodes_by_id, common_rules)
+            routes = decode_routes(setting_values.get(KEY, "{}"))
+            if routes:
+                # Индивидуальные выходы и запреты важнее общих назначений сервисов.
+                xray_routing_rules.extend(r for r in common_rules if r["outboundTag"] == "block")
+                xray_routing_rules += service_rules(routes, nodes_by_id, warp_usage != "off")
+                common_rules = [r for r in common_rules if r["outboundTag"] != "block"]
             xray_routing_rules += common_rules
         except ValueError as exc:
             log_event("error", "xray", "Не удалось подготовить правила маршрутизации", {"reason": str(exc)[:400]})

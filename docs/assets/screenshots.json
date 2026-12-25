@@ -1,12 +1,12 @@
 {
-  "version": "3.0.2",
-  "source_base_commit": "e3c53eb5dbc33bf23d8db4ede714a27ca8c07ce1",
+  "version": "3.0.3",
+  "source_base_commit": "51bc23b4482fd431d4a3c9095a228cbee3417f80",
   "demo": true,
   "generated_from_worktree": true,
-  "captured_at": "2026-12-24T08:19:05.203Z",
+  "captured_at": "2026-12-25T04:06:36.454Z",
   "files": {
-    "clients-demo.jpg": "bdb22c2e741a7a95f1b80efe61810f13e14981c929e1bf9ffe74795b6133146b",
-    "dashboard-demo.jpg": "80059c8c176096291cbe7e591ab19b2425486181b84f2b116f9d99d9201100c5"
+    "clients-demo.jpg": "5c3925efb082bd4080da21788905e9a876720a091d9fd11323b34229a85bc96d",
+    "dashboard-demo.jpg": "d2ec3354c738f9e4113b3d8e31a40fe4cc8f0ddce115a40dcc4de0875c99327b"
   },
   "captures": {
     "dashboard-demo.jpg": {

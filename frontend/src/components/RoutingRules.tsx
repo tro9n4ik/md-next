@@ -1,3 +1,4 @@
+import { ServiceRoutes } from './ServiceRoutes';
 import Drawer from '../components/ui/Drawer';
 import PanelCard from './ui/PanelCard';
 import Switch from './ui/Switch';
@@ -146,6 +147,7 @@ export const RoutingRules: React.FC = () => {
         {applyRulesMutation.isPending ? 'Применение…' : 'Применить правила'}
       </button>
       </div></div>
+      <ServiceRoutes nodes={nodes} disabled={busy || !!nodeError} onApplied={()=>setChanged(false)} />
       {editing && <Drawer title={original?.domain_or_ip || "Добавить правило"} busy={busy} onClose={()=>setEditing(false)}><form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 rounded-xl border border-[var(--line)]">
         <div>
           <label className="block text-xs font-semibold text-neutral-500 mb-1" htmlFor="rule-0">Домен / IP / Geosite</label>
