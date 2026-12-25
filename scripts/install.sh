@@ -1016,6 +1016,10 @@ run_step "Установка AmneziaWG" install_awg
 run_step "Установка Node.js (v24)" install_node
 run_step "Установка Xray-core" install_xray
 run_step "Развертывание MD-Next из рабочей директории" setup_repo
+# Панель только инициирует замеры, слушающая служба нужна на нодах.
+if ! MD_NEXT_PACKAGES_READY=1 bash /opt/md-next/scripts/node-speed.sh panel >> "$LOG_FILE" 2>&1; then
+  echo "Не удалось установить iperf3. Продолжаю без замеров скорости. Подробности: $LOG_FILE." >&2
+fi
 run_step "Подготовка отдельного кэша сборки" prepare_build_cache
 run_step "Настройка выхода AmneziaWG через ноды" install_awg_routing
 run_step "Настройка Backend, миграции БД и конфигурация Xray" setup_backend

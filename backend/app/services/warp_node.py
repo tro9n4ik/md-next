@@ -18,7 +18,7 @@ def warp_outbound(port: int, node_tag: str | None = None) -> dict:
     return outbound
 
 
-async def test_node_proxy(node, port: int, probe, *, control: bool = False, uplink_port=UPLINK_FROM_ENV) -> dict:
+async def test_node_proxy(node, port: int, probe, *, control: bool = False, speed_test: bool = False, uplink_port=UPLINK_FROM_ENV) -> dict:
     if not node or not node.is_enabled or not node.secret:
         raise ValueError("Нода WARP отсутствует, отключена или не имеет секрета")
     binary = find_command("xray")
@@ -32,6 +32,12 @@ async def test_node_proxy(node, port: int, probe, *, control: bool = False, upli
                     "short_id": getattr(node, "short_id", None),
         "reality_server_name": getattr(node, "reality_server_name", None),
     }, uplink_port=uplink_port)
+    inbound = {"protocol": "socks", "settings": {"auth": "noauth", "udp": False}}
+    if speed_test:
+        if not control:
+            raise ValueError("Для замера нужен прямой туннель к ноде")
+        inbound = {"protocol": "dokodemo-door",
+                   "settings": {"address": "127.0.0.1", "port": 40003, "network": "tcp"}}
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         local_port = listener.getsockname()[1]
@@ -39,8 +45,7 @@ async def test_node_proxy(node, port: int, probe, *, control: bool = False, upli
         os.chmod(directory, 0o700)
         path = Path(directory) / "config.json"
         path.write_text(json.dumps({"log": {"loglevel": "none"}, "inbounds": [{
-            "listen": "127.0.0.1", "port": local_port, "protocol": "socks",
-            "settings": {"auth": "noauth", "udp": False}}],
+            "listen": "127.0.0.1", "port": local_port, **inbound}],
             "outbounds": ([node_outbound] if control else [warp_outbound(port, tag), node_outbound])
                          + node_uplink_outbounds(uplink_port)}), encoding="utf-8")
         path.chmod(0o600)

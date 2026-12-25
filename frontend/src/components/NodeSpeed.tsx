@@ -1,0 +1,66 @@
+import { Gauge } from 'lucide-react';
+import { formatChannelSpeed } from '../utils/channelSpeed';
+import { note, type Controls, type Result } from '../utils/useNodeSpeed';
+
+const date = (at:number) => new Date(at*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'});
+
+export function SpeedControls({speed}:{speed:Controls}) {
+  return <section className="panel-box mb-4" aria-label="Замеры скорости">
+    <div className="flex flex-wrap items-center gap-3">
+      <Gauge size={18}/><strong className="mr-auto">Скорость между панелью и узлами</strong>
+      <label className="flex flex-wrap items-center gap-2 text-sm">Ежедневно, UTC
+        <select className="ui-input !w-auto" disabled={!speed.data||speed.saving} value={speed.data?.hour??''}
+          onChange={e=>speed.setHour(e.target.value===''?null:Number(e.target.value))}>
+          <option value="">Выключено</option>
+          {Array.from({length:24},(_,h)=><option key={h} value={h}>{String(h).padStart(2,'0')}:00</option>)}
+        </select>
+      </label>
+      <button type="button" className="ui-button ui-button-secondary" disabled={speed.busy} onClick={()=>speed.start()}>
+        {speed.pending.length?'Осталось узлов · '+speed.pending.length:'Проверить все'}
+      </button>
+    </div>
+    <details className="mt-2 text-sm">
+      <summary className="cursor-pointer">Как подготовить серверы</summary>
+      <p>С версии 3.0.5 установщик добавляет iperf3 на новую панель и новые узлы. Служба узла слушает только 127.0.0.1:40003. Открывать порт в интернете не нужно.</p>
+      <p>Если панель установлена раньше, выполните первую команду от root из каталога MD-Next. На старые узлы скопируйте scripts/node-speed.sh и выполните вторую команду. Повторная регистрация не нужна.</p>
+      <pre className="whitespace-pre-wrap break-all">bash scripts/node-speed.sh panel{'\n'}bash node-speed.sh node</pre>
+      <p>Измеряется TCP через Xray. Задержка, джиттер и потери — по пяти отдельным ICMP-запросам. {note}</p>
+    </details>
+    {speed.error && <p role="alert">{speed.error.message}</p>}
+  </section>;
+}
+
+export function SpeedCard({id,speed,enabled}:{id:number;speed:Controls;enabled:boolean}) {
+  const history=speed.data?.history[id]??[];
+  const latest=history.at(-1);
+  const results=history.filter((h):h is Result=>'to_node' in h);
+  const peak=Math.max(1,...results.flatMap(h=>[h.to_node,h.to_panel]));
+  const position=speed.pending.indexOf(id);
+  return <div className="mb-4 text-sm">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span>Тест TCP · Xray</span>
+      <button type="button" className="panel-action" disabled={!enabled||speed.busy} onClick={()=>speed.start(id)}>
+        {position===0?'Идёт замер…':position>0?'В очереди':'Проверить скорость'}
+      </button>
+    </div>
+    {latest && <small>{date(latest.at)}</small>}
+    {latest && ('error' in latest ? <p role="status">{latest.error}</p> : <>
+      <div className="panel-pair"><span>Панель → узел</span><strong>{formatChannelSpeed(latest.to_node)}</strong></div>
+      <div className="panel-pair"><span>Узел → панель</span><strong>{formatChannelSpeed(latest.to_panel)}</strong></div>
+      <small>Пинг {latest.rtt??'—'} мс · Джиттер {latest.jitter??'—'} мс · Потери {latest.loss??'—'} %</small>
+      {latest.warning && <p className="text-amber-600">Скорость упала более чем на 30% с прошлого замера.</p>}
+    </>)}
+    {history.length>0 && <details className="mt-2">
+      <summary className="cursor-pointer">История · {history.length}</summary>
+      <div className="max-h-56 overflow-y-auto">
+        {[...history].reverse().map(h=><div key={h.at} className="py-2">
+          <small>{date(h.at)}</small>
+          {'error' in h?h.error:([['К узлу',h.to_node],['К панели',h.to_panel]] as const).map(([label,value],i)=>
+            <div key={label}>{label} · {formatChannelSpeed(value)}
+              <div className={i?'h-1 bg-sky-500':'h-1 bg-emerald-500'} style={{width:value/peak*100+'%'}}/>
+            </div>)}
+        </div>)}
+      </div>
+    </details>}
+  </div>;
+}

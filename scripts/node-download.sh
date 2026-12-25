@@ -32,7 +32,10 @@ while true; do
     state=$(systemctl show "$unit" -p SubState --value) || { echo 'Не удалось проверить состояние службы установки.' >&2; exit 1; }
     case "$state" in
         running|start*|stop*) sleep 2 ;;
-        exited) echo 'Установка ноды завершена.'; break ;;
+        exited)
+            journalctl -u "$unit" --since "@$started" -n 60 --no-pager -o cat | grep '^Замер скорости:' | tail -n 1 || true
+            echo 'Установка ноды завершена.'
+            break ;;
         *)
             echo "Установка прервалась (состояние службы — $state)." >&2
             journalctl -u "$unit" --since "@$started" -n 60 --no-pager -o cat | grep -E 'Ошибка при выполнении шага|Failed with result|Main process exited' | tail -n 3 >&2 || true
