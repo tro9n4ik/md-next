@@ -9,6 +9,7 @@ from sqlalchemy.future import select
 
 from app.db.database import get_db
 from app.models.setting import Setting
+from app.services.subscription_advice import SubscriptionAdvice
 from app.api.auth import require_admin
 from app.bot.bot import bot_manager
 from app.services.telegram_settings import (
@@ -66,6 +67,7 @@ async def restore_placeholder():
         raise HTTPException(400, str(error))
 
 class SubscriptionSettings(BaseModel):
+    advice: SubscriptionAdvice = Field(default_factory=SubscriptionAdvice)
     name: str = Field(default="MD-NEXT", min_length=1, max_length=25)
 
     @field_validator("name")
@@ -80,7 +82,9 @@ class SubscriptionSettings(BaseModel):
 @router.get("/subscription", response_model=SubscriptionSettings)
 async def get_subscription_settings(db: AsyncSession = Depends(get_db)):
     row = await db.get(Setting, "subscription.name")
-    return SubscriptionSettings(name=row.value if row else "MD-NEXT")
+    advice = await db.get(Setting, "subscription.advice")
+    return SubscriptionSettings(name=row.value if row else "MD-NEXT",
+                                advice=SubscriptionAdvice.load(advice.value if advice else None))
 
 
 @router.put("/subscription", response_model=SubscriptionSettings)
@@ -90,8 +94,14 @@ async def update_subscription_settings(req: SubscriptionSettings, db: AsyncSessi
         row.value = req.name
     else:
         db.add(Setting(key="subscription.name", value=req.name))
+    if "advice" in req.model_fields_set:
+        advice = await db.get(Setting, "subscription.advice")
+        if advice:
+            advice.value = req.advice.model_dump_json()
+        else:
+            db.add(Setting(key="subscription.advice", value=req.advice.model_dump_json()))
     await db.commit()
-    return req
+    return await get_subscription_settings(db)
 
 
 class TelegramSettingsRequest(BaseModel):

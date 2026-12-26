@@ -1,3 +1,4 @@
+import { eventTime } from '../utils/ru';
 import { useSearchParams } from 'react-router-dom';
 import PanelEditor from '../components/ui/PanelEditor';
 import { useState } from 'react';
@@ -18,7 +19,7 @@ const results: Record<string, string> = {
 
 function EventRow({ event }: { event: Event }) {
   const { meta, level, category, ts } = event;
-  const time = new Date(/[zZ]|[+-]\d{2}:?\d{2}$/.test(ts) ? ts : ts + 'Z');
+  const time = eventTime(ts);
   const summary = [
     typeof meta?.node_id === 'number' && `Узел №${meta.node_id}`,
     typeof meta?.client_id === 'number' && `Клиент №${meta.client_id}`,

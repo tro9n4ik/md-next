@@ -13,6 +13,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from app.services.client_limits import limit_info, utc
 from app.services.cdn import cdn_access_allowed
 from app.services.profiles import make_profile_data
+from app.services.subscription_advice import SubscriptionAdvice
 
 environment = Environment(loader=FileSystemLoader(Path(__file__).parent.parent / "templates"),
                           autoescape=select_autoescape(["html"]))
@@ -84,6 +85,7 @@ def render_subscription_page(client, profiles, settings, enabled, url, usage, to
                 qrcode.make(telegram, image_factory=PyPNGImage).save(image)
                 telegram_qr = "data:image/png;base64," + base64.b64encode(image.getvalue()).decode()
     return environment.get_template("subscription.html").render(
+        advice=SubscriptionAdvice.load(settings.get("subscription.advice")),
         name=client.name, subscription_name=settings.get("subscription.name", "MD-NEXT"),
         status=status, active=limits["access_allowed"], blocked_message=blocked_message, expiry=expiry,
         days=days, usage=size(usage), total=size(total) if total else "Без ограничений",

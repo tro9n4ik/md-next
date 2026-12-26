@@ -125,8 +125,6 @@ async def _sync_protocols(db: AsyncSession) -> None:
 def _client_sort_key(client: Client, sort: str, profiles: list[ClientProfile]):
     if sort == "status":
         return int(access_allowed(client))
-    if sort == "traffic":
-        return int(client.traffic_total or client.traffic_used or 0)
     if sort == "protocol":
         return ",".join(sorted(p.kind for p in profiles if p.is_enabled))
     if sort == "created":
@@ -137,7 +135,7 @@ def _client_sort_key(client: Client, sort: str, profiles: list[ClientProfile]):
 @router.get("")
 async def get_clients(
     q: str = "", status_filter: Literal["all", "active", "disabled"] | None = None,
-    sort: Literal["name", "status", "traffic", "protocol", "created", "online"] = "created",
+    sort: Literal["name", "status", "traffic", "protocol", "created", "online", "expiry"] = "created",
     order: Literal["asc", "desc"] = "desc", status: Literal["all", "active", "disabled"] | None = None,
     group_id: int | None = None,
     exit_node_id: int | None = Query(default=None, ge=0),
@@ -168,7 +166,8 @@ async def get_clients(
     for profile in profiles_result.scalars().all() if profiles_result else []:
         if profile.kind in globally_enabled:
             profiles_by_client.setdefault(profile.client_id, []).append(profile)
-    clients.sort(key=lambda c: _client_sort_key(c, sort, profiles_by_client.get(c.id, [])), reverse=order == "desc")
+    if sort not in {"traffic", "online", "expiry"}:
+        clients.sort(key=lambda c: _client_sort_key(c, sort, profiles_by_client.get(c.id, [])), reverse=order == "desc")
     groups = {group.id: group for group in (await db.execute(select(ClientGroup))).scalars().all()}
     routes = {}
     if is_admin and clients:
@@ -203,7 +202,14 @@ async def get_clients(
         summaries = await connection_summary(db, clients)
         for row in result:
             row.update(summaries[row['id']])
-    if sort == "online":
+    if sort == "traffic":
+        # Берём тот же расход за текущий период, который виден в таблице.
+        result.sort(key=lambda row: (row["monthly_traffic_used"], row["id"]), reverse=order == "desc")
+    elif sort == "expiry":
+        dated = [row for row in result if row["expires_at"] is not None]
+        dated.sort(key=lambda row: (row["expires_at"], row["id"]), reverse=order == "desc")
+        result = dated + [row for row in result if row["expires_at"] is None]
+    elif sort == "online":
         activity_order = {"online": 0 if order == "desc" else 1,
                           "offline": 1 if order == "desc" else 0, "unknown": 2}
         result.sort(key=lambda row: (activity_order[row["connection_status"]], row["name"].casefold(), row["id"]))
