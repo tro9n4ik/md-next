@@ -633,3 +633,43 @@ html[data-theme=dark] .node-rates > div + div svg { color:#78c7ff; }
   .node-rates { grid-template-columns:1fr; }
   .node-heading > div { flex-basis:60%; }
 }
+
+.sidebar-brand .brand-wordmark { width:120px; min-width:0; height:auto; }
+.app-main .settings-body .panel-grid { grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr)); align-items:start; }
+.app-main .settings-body .panel-box { gap:14px; }
+.app-main .settings-body .panel-top { margin-bottom:0; }
+.app-main .settings-body .panel-box dl { border:0; padding:0; }
+.app-main .settings-body .panel-pair { min-height:36px; }
+.app-main .settings-body .panel-box footer { padding-top:0; }
+.app-main .settings-body .panel-box:only-child { max-width:860px; }
+.app-main .settings-body .panel-box .panel-top small { line-height:1.35; }
+.app-main .settings-body .panel-box .panel-top h3 { margin:0; }
+.settings-body .settings-general > h1 { margin-bottom:16px; }
+.personal-editor > p { margin:6px 0 22px; color:var(--muted); font-size:14px; }
+.personal-editor .settings-subscription { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:18px; overflow:visible; border-radius:0; align-items:start; }
+.personal-fields { display:grid; gap:16px; min-width:0; }
+.personal-editor :is(.settings-subscription-editor,.advice-editor,.personal-preview,.settings-save-bar) {
+  padding:20px; margin:0; min-width:0; border-radius:16px; background:var(--surface); border:1px solid var(--line);
+}
+.personal-editor .advice-editor legend { float:left; width:100%; padding:0; margin-bottom:8px; font-size:17px; }
+.personal-editor .advice-editor > p { clear:both; }
+.personal-editor .advice-editor textarea { min-height:110px; }
+.personal-editor .settings-subscription-editor h3 { margin-top:0; font-size:17px; }
+.personal-editor .settings-subscription-editor label { margin-top:14px; }
+.personal-editor :is(.settings-save-bar,.settings-form-notice) { grid-column:1/-1; }
+.personal-editor .settings-save-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding:14px 20px; }
+.personal-preview :is(h2,.preview-sheet > strong,.preview-client) { display:flex; align-items:center; gap:10px; }
+.personal-preview h2 { font-size:16px; font-weight:600; }
+.personal-preview small { font-size:12px; color:var(--muted); }
+.preview-sheet { margin:16px 0; padding:18px; border-radius:14px; background:var(--canvas); font-size:14px; overflow-wrap:anywhere; }
+.personal-preview .advice-preview,.preview-client { margin-top:14px; border:1px solid var(--line); background:var(--surface); padding:16px; border-radius:14px; }
+.personal-preview .advice-preview span { background:var(--tint); }
+.preview-client { color:var(--muted); font-size:12px; }
+.preview-client b { display:block; font-size:17px; color:var(--ink); }
+@media(max-width:1000px) {
+  .personal-editor .settings-subscription { grid-template-columns:minmax(0,1fr); }
+}
+@media(max-width:600px) {
+  .personal-editor :is(.settings-subscription-editor,.advice-editor,.personal-preview,.settings-save-bar) { padding:14px; }
+  .personal-editor .settings-save-bar button { width:100%; }
+}

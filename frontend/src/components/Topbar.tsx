@@ -6,7 +6,7 @@ import { useCurrentUser } from '../contexts/AuthContext';
 import Drawer from './ui/Drawer';
 import { apiFetch } from '../utils/api';
 
-const names: Record<string, string> = { 'private-networks': 'Приватные сети', general: 'Основные', traffic: 'Трафик', clients: 'Клиенты', nodes: 'Узлы', protocols: 'Протоколы', dns: 'DNS', routing: 'Маршрутизация', warp: 'WARP', bypass: 'Обход БС', diagnostics: 'Диагностика', history: 'История узлов', events: 'Журнал событий', settings: 'Настройки', account: 'Моя учётная запись', help: 'Wiki', wiki: 'Wiki', users: 'Субадминистраторы', telegram: 'Telegram-бот', placeholder: 'Сайт-заглушка', backups: 'Резервные копии', update: 'Обновление панели', migration: 'Переезд на VPS' };
+const names: Record<string, string> = { 'private-networks': 'Приватные сети', general: 'Основные', subscription: 'Страница пользователя', recommendations: 'Рекомендации администратора', traffic: 'Трафик', clients: 'Клиенты', nodes: 'Узлы', protocols: 'Протоколы', dns: 'DNS', routing: 'Маршрутизация', warp: 'WARP', bypass: 'Обход БС', diagnostics: 'Диагностика', history: 'История узлов', events: 'Журнал событий', settings: 'Настройки', account: 'Моя учётная запись', help: 'Wiki', wiki: 'Wiki', users: 'Субадминистраторы', telegram: 'Telegram-бот', placeholder: 'Сайт-заглушка', backups: 'Резервные копии', update: 'Обновление панели', migration: 'Переезд на VPS' };
 export default function Topbar() {
   const user = useCurrentUser();
   const navigate = useNavigate();
@@ -27,8 +27,8 @@ export default function Topbar() {
     if (user.role !== 'admin') return ['clients','nodes','settings','account'].includes(key);
     return key !== 'private-networks' || (user.username === 'admin' && cache.getQueryData<{enabled:boolean}>(['privateNetworksFeature'])?.enabled);
   });
-  const sections = available.filter(([,name])=>name.toLowerCase().includes(search?.toLowerCase().trim() ?? ""));
-  const destination = (key:string) => ['general','account','users','telegram','placeholder','diagnostics','history','events','backups','update','migration'].includes(key) ? '/settings/'+key : '/'+key;
+  const sections = available.filter(([key,name])=>(name + (key === 'recommendations' ? ' ссылки' : key === 'subscription' ? ' подписка' : '')).toLowerCase().includes(search?.toLowerCase().trim() ?? ""));
+  const destination = (key:string) => ['general','subscription','recommendations','account','users','telegram','placeholder','diagnostics','history','events','backups','update','migration'].includes(key) ? '/settings/'+key : '/'+key;
   const [dark,setDark] = useState(() => localStorage.getItem('theme') !== 'light');
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
@@ -47,13 +47,8 @@ export default function Topbar() {
     dns:['routing','protocols'], routing:['dns','nodes','warp'], warp:['nodes','routing'],
     'private-networks':['clients','diagnostics'], bypass:['protocols','clients'],
     traffic:['clients','nodes'], clients:['nodes','traffic'], wiki:['settings','diagnostics'],
-    diagnostics:['events','history','nodes'],
-    backups:['update','migration'], migration:['backups','diagnostics'], update:['backups','events'],
-    events:['diagnostics','history'], history:['nodes','events'], users:['clients','account'],
-    telegram:['events','general'], general:['telegram','placeholder'], placeholder:['general'],
-    account:['settings'],
   };
-  const links = (shortcuts[child && root === 'settings' ? child : root] ?? [])
+  const links = (shortcuts[root] ?? [])
     .filter(key=>available.some(([id])=>id===key));
   return <><header className="app-topbar"><div className="bar-inner">
     <div className="topbar-breadcrumb">

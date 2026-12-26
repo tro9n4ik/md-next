@@ -19,6 +19,7 @@ const ClientsPage = lazy(() => import('./pages/ClientsPage'));
 const NodesPage = lazy(() => import('./pages/NodesPage'));
 const RoutingPage = lazy(() => import('./pages/RoutingPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const SubscriptionSettings = lazy(() => import('./components/SubscriptionSettings'));
 const GeneralSettingsPage = lazy(() => import('./pages/GeneralSettingsPage'));
 const UpdatePage = lazy(() => import('./pages/UpdatePage'));
 const MigrationPage = lazy(() => import('./pages/MigrationPage'));
@@ -78,6 +79,8 @@ const router = createHashRouter([{ element: <Shell />, children: [
     { path: 'general', element: <SettingsIndex /> },
     { path: 'account', element: <AccountPage embedded /> },
     ...[
+      { path: 'subscription', element: <SubscriptionSettings key="subscription" /> },
+      { path: 'recommendations', element: <SubscriptionSettings key="recommendations" recommendations /> },
       { path: 'users', element: <UsersPage /> },
       { path: 'telegram', element: <TelegramPage embedded /> },
       { path: 'backups', element: <BackupsPage embedded /> },

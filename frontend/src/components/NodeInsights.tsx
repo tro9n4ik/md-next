@@ -177,7 +177,7 @@ export function BackupSchedule({children}:{children?:React.ReactNode}){
     <div className="ui-card panel-switch"><div><h2>По расписанию</h2><small>Время задаётся в настройках расписания</small></div>
       <Switch label="По расписанию" checked={!!query.data?.backup.enabled} disabled={save.isPending} onChange={enabled=>{setDraft({...cfg,enabled});setOpen(true)}}/>
     </div>
-    <div className="panel-grid"><PanelCard icon={<Database/>} title="Расписание" subtitle="Резервные копии" onConfigure={()=>setOpen(true)}
+    <div className="panel-grid"><PanelCard icon={<Database/>} title="Расписание" onConfigure={()=>setOpen(true)}
     facts={[['Создание',cfg.enabled?'Каждый день':'Выключено'],['Время',String(cfg.hour).padStart(2,'0')+':00 UTC'],['Хранить',cfg.keep]]}/>
     {children}</div>
     <Drawer open={open} title="Расписание" busy={save.isPending} onClose={()=>{setOpen(false);setDraft(null);setPassword('')}}>

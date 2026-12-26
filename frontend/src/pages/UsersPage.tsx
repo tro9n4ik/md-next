@@ -98,7 +98,7 @@ export default function UsersPage() {
       {accounts.isError && <p role="alert">Не удалось загрузить учётные записи. <button onClick={() => accounts.refetch()} className="underline">Повторить</button></p>}
       {accounts.data?.length === 0 && <p className="text-sm text-neutral-500">Субадминистраторы ещё не созданы.</p>}
       <div className="panel-grid">{accounts.data?.map(account => <PanelCard key={account.id} title={account.username}
-       icon={<Users/>} subtitle="Субадминистраторы" facts={[['Клиенты',account.view_all_clients?'Все клиенты':'Только свои клиенты'],
+       icon={<Users/>} facts={[['Клиенты',account.view_all_clients?'Все клиенты':'Только свои клиенты'],
        ['2FA',account.totp_enabled?'Включена':'Выключена'],['Доступ',account.is_active?'Активен':'Отключён']]}
        onConfigure={()=>setEditingId(account.id)}/>)}</div>
     </section>

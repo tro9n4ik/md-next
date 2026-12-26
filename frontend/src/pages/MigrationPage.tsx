@@ -20,7 +20,7 @@ export default function MigrationPage() {
   const data = report.data;
   const [open,setOpen]=useState(false);
   return <PageLayout embedded title="Переезд на VPS" description="Подготовка переноса с сохранением клиентских подключений" icon={ArrowRightLeft} actions={<button className="ui-button ui-button-primary" onClick={()=>setOpen(true)}>Проверить сервер</button>}>
-    <div className="panel-grid"><PanelCard title="Новый сервер" icon={<ArrowRightLeft/>} subtitle="Переезд на VPS"
+    <div className="panel-grid"><PanelCard title="Новый сервер" icon={<ArrowRightLeft/>}
       facts={[['Клиентов',data?.counts.clients],['Порт SSH',22],['Перенос','Панель и настройки']]} onConfigure={()=>setOpen(true)}/></div>
     <Drawer open={open} title="Новый сервер" onClose={()=>setOpen(false)}>
     <section className="ui-card ui-panel migration-intro"><div><span className="settings-section-label">ПЕРЕЕЗД В ДВА ДЕЙСТВИЯ</span><h3 className="ui-card-title mt-2">Подготовьте новый сервер и проверьте перенос</h3><p>Сначала мастер установит чистый проверенный билд, создаст зашифрованный бэкап и восстановит данные на новом VPS. Финальная синхронизация и активация выполняются после вашего подтверждения.</p></div></section>

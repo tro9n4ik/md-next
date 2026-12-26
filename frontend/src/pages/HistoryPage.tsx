@@ -17,7 +17,7 @@ function HistoryCard({id,name,country,hours,open}:{id:number;name:string;country
   const points=data?.points??[];
   const failures=points.filter((p,i)=>!p.healthy && (!i || points[i-1].healthy)).length;
   return <PanelCard meter={data?.availability} icon={<CountryFlag code={country}/>} title={name} subtitle={error?'Ошибка загрузки':hours==='168'?'Последние 7 дней':hours==='720'?'Последние 30 дней':hours==='1'?'Последний час':'Последние сутки'}
-    facts={[['Доступность',data?.availability==null?'—':data.availability+' %'],['Задержка по замерам',avg==null?'—':avg+' мс'],['Сбоев по графику',points.length?failures:'—']]}>
+    facts={[['Проверок',data?.sample_count ?? '—'],['Задержка по замерам',avg==null?'—':avg+' мс'],['Сбоев по графику',points.length?failures:'—']]}>
     <button className="panel-action" onClick={open}>График</button><Link className="ui-button ui-button-secondary" to={'/settings/events?node_id='+id}>Журнал событий</Link>
   </PanelCard>
 }

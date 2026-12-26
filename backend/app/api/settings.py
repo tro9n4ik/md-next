@@ -89,11 +89,12 @@ async def get_subscription_settings(db: AsyncSession = Depends(get_db)):
 
 @router.put("/subscription", response_model=SubscriptionSettings)
 async def update_subscription_settings(req: SubscriptionSettings, db: AsyncSession = Depends(get_db)):
-    row = await db.get(Setting, "subscription.name")
-    if row:
-        row.value = req.name
-    else:
-        db.add(Setting(key="subscription.name", value=req.name))
+    if "name" in req.model_fields_set:
+        row = await db.get(Setting, "subscription.name")
+        if row:
+            row.value = req.name
+        else:
+            db.add(Setting(key="subscription.name", value=req.name))
     if "advice" in req.model_fields_set:
         advice = await db.get(Setting, "subscription.advice")
         if advice:
