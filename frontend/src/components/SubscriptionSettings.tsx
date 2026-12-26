@@ -61,7 +61,7 @@ export default function SubscriptionSettings({ recommendations = false }: { reco
     <aside className="personal-preview" aria-label="Предпросмотр страницы пользователя">
       <h2><Smartphone size={17}/> Предпросмотр</h2>
       <div className="preview-sheet">
-        <strong><img src="/md-next-mark.svg" width="26" height="26" alt=""/>{name.trim() || 'Название подписки'}</strong>
+        <strong><img src="/assets/md-next-mark.svg" width="26" height="26" alt=""/>{name.trim() || 'Название подписки'}</strong>
         {(advice.text.trim() || advice.links.some(link=>link.label.trim())) && <div className="advice-preview">
           <strong>Рекомендации администратора</strong>
           <p>{advice.text.trim()}</p>
