@@ -62,7 +62,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
 
   return <main className="entry" data-mode={dark ? 'dark' : 'light'}>
     <aside className="entry-art" aria-hidden="true">
-      <div className="entry-brand"><img src="/favicon.svg" width="38" height="38" alt="" /> MD-Next</div>
+      <div className="entry-brand"><img src="/favicon.svg?v=md-next-3" width="38" height="38" alt="" /> MD-Next</div>
       <svg viewBox="0 0 640 620" fill="none" className="entry-network">
         <defs>
           <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#91ebcd" opacity=".23"/></pattern>
@@ -84,7 +84,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
       <div className="entry-caption">Управление VPN-инфраструктурой</div>
     </aside>
     <section className="entry-main">
-      <div className="entry-bar"><div className="entry-brand"><img src="/favicon.svg" width="38" height="38" alt="" /> MD-Next</div>
+      <div className="entry-bar"><div className="entry-brand"><img src="/favicon.svg?v=md-next-3" width="38" height="38" alt="" /> MD-Next</div>
         <button type="button" className="entry-icon" onClick={()=>{localStorage.setItem('theme',dark?'light':'dark');setDark(!dark)}} aria-label={dark?'Светлая тема':'Тёмная тема'}>{dark?<Sun/>:<Moon/>}</button>
       </div>
       <form className="entry-form" onSubmit={handleSubmit} aria-busy={loading}>

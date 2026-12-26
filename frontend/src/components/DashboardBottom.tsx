@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, AlertCircle, CheckCircle2, CircleHelp, ChevronDown } from 'lucide-react';
 import { apiFetch } from '../utils/api';
-import { formatDateTime, translateCategory, translateStatus } from '../utils/ru';
+import { eventTime, formatDateTime, translateCategory, translateStatus } from '../utils/ru';
 
 interface EventItem { id: number; ts: string; level: 'info' | 'warning' | 'error'; category: string; message: string }
 interface HealthCheck { key: string; name: string; status: string; description: string }
@@ -22,11 +22,11 @@ const DashboardBottom: React.FC = () => {
         {!events.isLoading && !events.error && (events.data || []).length === 0 && <p className="p-3 text-sm text-neutral-500">Событий пока нет</p>}
         {events.data?.slice(0, 4).map(event => <details key={event.id} className="overview-event">
           <summary>
-            <time dateTime={event.ts}>{new Date(event.ts).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})}</time>
+            <time dateTime={eventTime(event.ts).toISOString()}>{eventTime(event.ts).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})}</time>
             <i className={levelClass[event.level]} /><b>{event.message}</b>
             <span>{translateCategory(event.category)}</span><ChevronDown size={16} />
           </summary>
-          <p>{formatDateTime(event.ts)} · {event.level === 'info' ? 'Информация' : event.level === 'warning' ? 'Предупреждение' : 'Ошибка'} · <Link to="/settings/events">Открыть журнал</Link></p>
+          <p>{formatDateTime(eventTime(event.ts))} · {event.level === 'info' ? 'Информация' : event.level === 'warning' ? 'Предупреждение' : 'Ошибка'} · <Link to="/settings/events">Открыть журнал</Link></p>
         </details>)}
       </div>
     </section>

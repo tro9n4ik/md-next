@@ -1,8 +1,8 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal, Annotated
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +23,12 @@ class EventResponse(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+    @field_validator("ts")
+    @classmethod
+    def timestamp_utc(cls, value: datetime) -> datetime:
+        # SQLite CURRENT_TIMESTAMP хранит UTC без указания пояса.
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
 
 @router.get("", response_model=list[EventResponse])
 async def get_events(
@@ -42,9 +48,9 @@ async def get_events(
     if category:
         query = query.where(Event.category == category)
     if since:
-        query = query.where(Event.ts >= since)
+        query = query.where(Event.ts >= EventResponse.timestamp_utc(since))
     if until:
-        query = query.where(Event.ts <= until)
+        query = query.where(Event.ts <= EventResponse.timestamp_utc(until))
     if client_id is not None:
         query = query.where(Event.meta['client_id'].as_integer() == client_id)
     if node_id is not None:

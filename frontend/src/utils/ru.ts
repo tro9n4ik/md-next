@@ -35,6 +35,10 @@ export const formatSpeed = (bytesPerSecond: number): string => {
   return `${(bytesPerSecond / 1024 ** 2).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} МБ/с`;
 };
 
+// Старые версии API возвращают время журнала в UTC без суффикса.
+export const eventTime = (ts: string): Date =>
+  new Date(/Z$|[+-]\d{2}:?\d{2}$/i.test(ts) ? ts : ts + 'Z');
+
 export const formatDateTime = (value: string | Date): string =>
   new Date(value).toLocaleString('ru-RU');
 

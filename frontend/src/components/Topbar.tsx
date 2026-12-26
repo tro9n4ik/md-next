@@ -47,7 +47,7 @@ export default function Topbar() {
     dns:['routing','protocols'], routing:['dns','nodes','warp'], warp:['nodes','routing'],
     'private-networks':['clients','diagnostics'], bypass:['protocols','clients'],
     traffic:['clients','nodes'], clients:['nodes','traffic'], wiki:['settings','diagnostics'],
-    settings:['diagnostics','events','backups'], diagnostics:['events','history','nodes'],
+    diagnostics:['events','history','nodes'],
     backups:['update','migration'], migration:['backups','diagnostics'], update:['backups','events'],
     events:['diagnostics','history'], history:['nodes','events'], users:['clients','account'],
     telegram:['events','general'], general:['telegram','placeholder'], placeholder:['general'],

@@ -28,7 +28,7 @@ html .app-sidebar {
   padding:0 12px; letter-spacing:-.4px; border:none;
 }
 .brand-letter {
-  background:#00ae81; border-radius:9px; width:30px; height:30px;
+  width:30px; height:30px;
   display:grid; place-items:center; font-weight:700; flex:none;
 }
 .sidebar-brand button { margin-left:auto; color:#9eb4b6; padding:6px; cursor:pointer; }
@@ -412,6 +412,18 @@ html[data-theme] .app-main .ui-card.history-plot { --accent:#55ddaf; --tint:#246
 .flow-list button.flow-row[aria-pressed=true] { background:var(--tint); box-shadow:inset 4px 0 var(--accent) }
 .flow-row small { display:block; margin-top:4px; color:var(--muted) }
 .flow-row span:last-child { text-align:right }
+.flow-list div.flow-row button {
+  justify-content:flex-start; padding:6px 0; gap:4px; background:transparent;
+  color:inherit; border:0; font:inherit; text-align:left; border-radius:4px;
+}
+.flow-list div.flow-row button:last-child { justify-content:flex-end }
+.flow-list div.flow-row button:is(:hover,[aria-pressed=true]) { color:var(--accent) }
+.flow-list div.flow-row button svg { width:14px; height:14px }
+.tools .client-sort { display:flex; min-width:0 }
+.tools .client-sort select { flex:1; border-radius:9px 0 0 9px }
+.tools .client-sort button { border-radius:0 9px 9px 0; border-left:0; color:var(--accent) }
+.tools .client-sort button svg { position:static; color:inherit }
+@media(max-width:745px) { .tools .client-sort { grid-column:1/-1 } }
 .flow-row .online { color:var(--accent) }
 .flow-row .warn { color:var(--warn) }
 .flow-directory .person { position:sticky; top:80px }

@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
-import { Plus, Search, Trash2, Pause, Play, KeyRound, Users, SlidersHorizontal, ArrowRight, RefreshCw, ArrowDownWideNarrow, Radio, Clock, CirclePause, Copy, QrCode, CalendarPlus, Smartphone, Monitor, Globe2, CalendarDays, MapPin, ChevronDown } from 'lucide-react';
+import { Plus, Search, Trash2, Pause, Play, KeyRound, Users, SlidersHorizontal, ArrowRight, RefreshCw, ArrowDown, ArrowUp, Radio, Clock, CirclePause, Copy, QrCode, CalendarPlus, Smartphone, Monitor, Globe2, CalendarDays, MapPin, ChevronDown } from 'lucide-react';
 import { useCurrentUser } from '../contexts/AuthContext';
 import { apiFetch } from '../utils/api';
 import { formatBytes, translateProfile } from '../utils/ru';
@@ -40,7 +40,7 @@ type Client = ClientLimits & {
   group_id: number | null; group: ClientGroup | null; last_seen_at: string | null;
   exit_route?: ExitRoute;
 };
-type SortField = 'status' | 'name' | 'traffic' | 'protocol' | 'created' | 'online';
+type SortField = 'status' | 'name' | 'traffic' | 'protocol' | 'created' | 'online' | 'expiry';
 
 async function responseError(response: Response, fallback: string) {
   const body = await response.json().catch(() => ({}));
@@ -108,8 +108,33 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
       setNotice('Ссылка скопирована');
     } catch (e) { setNotice(e instanceof Error ? e.message : 'Не удалось скопировать ссылку'); }
   };
-  const sort = (params.get('sort') || 'created') as SortField;
-  const order = params.get('order') || 'desc';
+  const fields: Record<SortField, [string,string,string]> = {
+    created: ['Дата создания','Сначала старые','Сначала новые'],
+    traffic: ['За месяц','Меньше трафика сначала','Больше трафика сначала'],
+    name: ['Имя','От А до Я','От Я до А'],
+    online: ['Активность','Сначала офлайн','Сначала онлайн'],
+    expiry: ['Осталось','Скоро истекают','Позже истекают'],
+    status: ['Доступ','Сначала без доступа','Сначала с доступом'],
+    protocol: ['Протокол','От А до Я','От Я до А'],
+  };
+  const requested = params.get('sort') as SortField;
+  const sort: SortField = Object.hasOwn(fields, requested) ? requested : 'created';
+  const order = params.get('order') === 'asc' ? 'asc' : 'desc';
+  const Direction = order === 'asc' ? ArrowUp : ArrowDown;
+  const changeSort = (field: SortField) => {
+    const ascending = field === sort ? order === 'desc' : ['name','protocol','expiry'].includes(field);
+    const next = new URLSearchParams(params);
+    next.set('sort', field);
+    next.set('order', ascending ? 'asc' : 'desc');
+    setParams(next);
+  };
+  const column = (field: SortField, label: string) => (
+    <button type="button" className={field === 'traffic' ? 'volume' : undefined}
+      aria-pressed={field === sort} onClick={() => changeSort(field)}
+      title={field === sort ? fields[field][order === 'asc' ? 1 : 2] : 'Сортировать по столбцу'}>
+      {label}{field === sort && <Direction aria-hidden="true" />}
+    </button>
+  );
   const groupFilter = params.get('group') || '';
   const exitFilter = isAdmin ? params.get('exit') || '' : '';
 
@@ -265,15 +290,16 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
           <option value="">Все узлы</option><option value="0">Общий маршрут</option>
           {exits.data?.nodes.map(n=><option key={n.id} value={n.id}>{n.name} · {n.assigned_clients ?? 0}</option>)}
         </select>}
-        <label><ArrowDownWideNarrow /><select aria-label="Сортировка" value={sort+':'+order} onChange={e=>{
-          const [field,direction]=e.target.value.split(':');
-          const next=new URLSearchParams(params); next.set('sort',field); next.set('order',direction); setParams(next);
-        }}>
-          <option value="created:desc">Сначала новые</option><option value="created:asc">Сначала старые</option>
-          <option value="online:desc">Сначала онлайн</option>
-          {Object.entries({name:'Имя',status:'Доступ',traffic:'Трафик',protocol:'Протокол'}).map(([field,label])=>
-            <React.Fragment key={field}><option value={field+':asc'}>{label} ↑</option><option value={field+':desc'}>{label} ↓</option></React.Fragment>)}
-        </select></label>
+        <div className="client-sort">
+          <select aria-label="Сортировка" value={sort} onChange={e=>changeSort(e.target.value as SortField)}>
+            {Object.entries(fields).map(([field,[label]])=><option key={field} value={field}>{label}</option>)}
+          </select>
+          <button type="button" onClick={()=>changeSort(sort)}
+            title={fields[sort][order === 'asc' ? 1 : 2]}
+            aria-label={`Изменить порядок. Сейчас ${fields[sort][order === 'asc' ? 1 : 2]}`}>
+            <Direction aria-hidden="true"/>
+          </button>
+        </div>
       </div>
       {groups.isError && <button onClick={()=>groups.refetch()}>Повторить загрузку групп</button>}
       {error && <p role="alert">{error}</p>}
@@ -282,7 +308,10 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
       {clientsQuery.data && !rows.length && <p>Клиенты не найдены</p>}
       <div className="cards flow-directory">
         {selected && <section className="flow-list" aria-label="Список клиентов">
-          <div className="flow-row"><span>Клиент</span><span>Статус</span><span className="volume">За месяц</span><span>Осталось</span></div>
+          <div className="flow-row">
+            {column('name','Клиент')}{column('online','Статус')}
+            {column('traffic','За месяц')}{column('expiry','Осталось')}
+          </div>
           {rows.map(row => {
             const remaining = days(row);
             const online = row.is_active && row.access_allowed && row.connection_status === 'online';
