@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { Activity, Archive, Globe, RefreshCw, Send, Settings2, ShieldCheck, Stethoscope, ScrollText, Users, ChevronRight } from 'lucide-react';
+import { Activity, Archive, Megaphone, PanelsTopLeft, Globe, RefreshCw, Send, Settings2, ShieldCheck, Stethoscope, ScrollText, Users, ChevronRight } from 'lucide-react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import PageLayout from '../components/ui/PageLayout';
 import { useCurrentUser } from '../contexts/AuthContext';
 const hints: Record<string,string> = {
-  general:'Параметры панели и подписок', users:'Роли и права доступа', telegram:'Управление ботом и уведомлениями',
+  general:'Панель и приватные сети', subscription:'Название подписки и предпросмотр', recommendations:'Текст и ссылки на странице подписки', users:'Роли и права доступа', telegram:'Управление ботом и уведомлениями',
   placeholder:'Страница для посетителей домена', diagnostics:'Состояние служб и проверки', history:'Сбои и доступность узлов',
   events:'Действия и ошибки по времени', backups:'Расписание, создание и восстановление',
   update:'Версия и установка обновлений', migration:'Перенос на другой сервер', account:'Личные настройки и безопасность',
@@ -12,6 +12,8 @@ const hints: Record<string,string> = {
 const groups = [
   { title: 'Панель', admin: true, sections: [
   { path: '/settings/general', title: 'Основные', icon: Settings2, end: true },
+  { path: '/settings/subscription', title: 'Страница пользователя', icon: PanelsTopLeft },
+  { path: '/settings/recommendations', title: 'Рекомендации администратора', icon: Megaphone },
   { path: '/settings/users', title: 'Субадминистраторы', icon: Users },
   { path: '/settings/telegram', title: 'Telegram-бот', icon: Send },
   { path: '/settings/placeholder', title: 'Сайт-заглушка', icon: Globe },

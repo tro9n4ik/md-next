@@ -46,8 +46,9 @@ const Sidebar: React.FC<SidebarProps> = ({ onLogout }) => {
   const sidebarContent = (
     <div className={`app-sidebar flex flex-col h-full text-white w-60 transition-[width] ${collapsed ? 'lg:w-20 sidebar-collapsed' : ''}`}>
       <div className="sidebar-brand">
-        <img className="brand-letter" src="/favicon.svg?v=md-next-3" alt="" />
-        <b className={collapsed ? 'lg:hidden' : ''} title={isAdmin ? [sysInfo?.hostname,sysInfo?.version].filter(Boolean).join(' · ') : user.username}>MD-Next</b>
+        <img className={collapsed ? 'brand-letter' : 'brand-wordmark'}
+          src={collapsed ? '/md-next-mark.svg' : '/md-next-logo.svg'} alt="MD-Next"
+          title={isAdmin ? [sysInfo?.hostname,sysInfo?.version].filter(Boolean).join(' · ') : user.username} />
         {isAdmin && sysInfo?.version && <span className={`sidebar-version ${collapsed ? 'lg:hidden' : ''}`}>v{sysInfo.version.replace(/^v/i, '')}</span>}
         <button onClick={toggleCollapsed} aria-label={collapsed ? 'Развернуть меню' : 'Свернуть меню'} aria-expanded={!collapsed} className="hidden lg:flex">
           {collapsed ? <PanelLeftOpen size={16}/> : <PanelLeftClose size={16}/>}

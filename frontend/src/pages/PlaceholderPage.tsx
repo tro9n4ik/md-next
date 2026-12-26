@@ -58,7 +58,7 @@ export default function PlaceholderPage() {
   // Изоляция HTML пользователя: без скриптов, сети, форм и доступа к панели.
   const safePreview = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">${preview}`;
   return <PageLayout embedded title="Сайт-заглушка" description="Публичная страница основного домена и загрузка собственного HTML" icon={FileCode2}><div id={scope} data-unsaved-controlled className="page-content placeholder-settings">
-    <div className="panel-grid"><PanelEditor title="Сайт-заглушка" icon={<FileCode2/>} subtitle="Сайт-заглушка" busy={busy}
+    <div className="panel-grid"><PanelEditor title="Сайт-заглушка" icon={<FileCode2/>} busy={busy}
       facts={[['Файл',site?.filename],['Размер',site ? (site.size / 1024).toFixed(1)+' КБ':'—'],['Обновление',site?.updated_at && new Date(site.updated_at).toLocaleString('ru')]]}>
     {error && <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-700">{error}</p>}
     {message && <p role="status" className="rounded-xl bg-emerald-50 p-4 text-emerald-700">{message}</p>}

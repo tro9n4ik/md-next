@@ -7,7 +7,7 @@ import TemplateSettings from '../components/TemplateSettings';
 export default function TelegramPage({ embedded = false }: { embedded?: boolean }) {
   const content = <>
     <div className="panel-grid"><TelegramSettings />
-    <PanelEditor title="Возможности бота" icon={<Send/>} subtitle="Telegram-бот" facts={[[ 'Подписки','Шаблоны и инструкции']]}>
+    <PanelEditor title="Возможности бота" icon={<Send/>} facts={[[ 'Подписки','Шаблоны и инструкции']]}>
     <section className="mt-5 grid gap-5 md:grid-cols-2">
       <div><h2 className="ui-card-title mb-3">Управление из Telegram</h2>
         <p className="text-sm leading-6 text-neutral-600">Один рабочий экран вместо переписки. Администратор управляет подписками, клиент видит только свой доступ. После обработки команды и введённые значения убираются из личного чата.</p>

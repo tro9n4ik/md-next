@@ -18,15 +18,15 @@ export default function DiagnosticsPage({ embedded = false }: { embedded?: boole
   const checks=report?.checks ?? [];
   return <PageLayout embedded={embedded} title="Диагностика" description="Проверки DNS, выхода через Xray, WARP и CDN" icon={Stethoscope} actions={<button disabled={run.isPending} onClick={checkAll} className="ui-button ui-button-primary">{run.isPending?'Проверяем…':'Запустить проверку'}</button>}>
     <div className="panel-grid">
-      <PanelCard icon={<Stethoscope/>} title="Службы" subtitle="Диагностика"
+      <PanelCard icon={<Stethoscope/>} title="Службы"
         facts={services.length?services.map(c=>[c.name,c.status==='ok'?'Работает':c.status==='error'?'Ошибка':'Нет данных']):[['Состояние',health.isFetching?'Загрузка…':'Нет данных']]}>
         <button className="panel-action" disabled={health.isFetching} onClick={()=>health.refetch()}>Проверить</button>
       </PanelCard>
-      <PanelCard icon={<Stethoscope/>} title="Сервер" subtitle="Диагностика"
+      <PanelCard icon={<Stethoscope/>} title="Сервер"
         facts={[['Процессор',gauges?Math.round(gauges.cpu_percent)+' %':'—'],['Память',gauges?formatBytes(gauges.memory.used)+' из '+formatBytes(gauges.memory.total):'—'],['Диск',gauges?formatBytes(gauges.disk.used)+' из '+formatBytes(gauges.disk.total):'—']]}>
         <button className="panel-action" disabled={stats.isFetching} onClick={()=>stats.refetch()}>Проверить</button>
       </PanelCard>
-      <PanelCard icon={<Stethoscope/>} title="Сеть" subtitle="Диагностика"
+      <PanelCard icon={<Stethoscope/>} title="Сеть"
         facts={Object.entries({route:'Выход Xray',dns:'DNS',warp:'WARP',cdn:'CDN'}).map(([key,title])=>{
           const check=checks.find(c=>c.key===key);
           return [title,check?.ok==null?'—':check.ok?'Работает':'Ошибка']

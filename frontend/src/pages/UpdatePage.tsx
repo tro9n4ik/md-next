@@ -29,7 +29,7 @@ export default function UpdatePage() {
   const install = useMutation({ mutationFn: () => request<Job>('/api/v1/system/updates/install', { commit: candidate?.commit, confirm: true }), onSuccess: () => { setStartedHere(true); setCandidate(null); setNotice(''); status.refetch(); }, onError: error => setNotice(error.message) });
   const [open,setOpen]=useState(false);
   return <PageLayout embedded title="Обновление панели" description="Проверка сборок и состояние установленных компонентов" icon={RefreshCw} actions={<button className="ui-button ui-button-primary" disabled={busy || check.isPending || install.isPending} onClick={()=>{setOpen(true);check.mutate();}}><RefreshCw size={16}/>Проверить обновления</button>}>
-    <div className="panel-grid"><PanelCard title="Версия панели" subtitle="Обновление панели" icon={<RefreshCw/>}
+    <div className="panel-grid"><PanelCard title="Версия панели" icon={<RefreshCw/>}
       facts={[['Установлена',status.data?.installed.version],['Сборка',status.data?.installed.commit?.slice(0,7)],['Проверка',busy?'Идёт обновление':candidate?.available?'Есть обновление':candidate?.relation==='identical'?'Актуальная версия':'—']]}
       onConfigure={()=>setOpen(true)}/></div>
     <Drawer open={open} title="Обновление панели" onClose={()=>setOpen(false)}>
