@@ -224,6 +224,7 @@ html[data-theme=dark] .app-shell:has(.clients-page) { --canvas: #101b22; --surfa
   .name small { white-space: nowrap; }
   .pick, .geo, .line, .activity, .quota { overflow-wrap: anywhere; min-width: 0; }
   button.pick { padding: 4px; background: transparent; border: 0; }
+  .top > button + .settings-menu { margin-left: 0; }
   .settings-menu { position: relative; margin-left: auto; }
   .settings-menu summary { list-style: none; cursor: pointer; border-radius: 8px; }
   .settings-menu > div {

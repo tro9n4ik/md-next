@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
-import { Plus, Search, Trash2, Pause, Play, KeyRound, Users, SlidersHorizontal, ArrowRight, RefreshCw, ArrowDown, ArrowUp, Radio, Clock, CirclePause, Copy, QrCode, CalendarPlus, Smartphone, Monitor, Globe2, CalendarDays, MapPin, ChevronDown } from 'lucide-react';
+import { Pencil, Plus, Search, Trash2, Pause, Play, KeyRound, Users, SlidersHorizontal, ArrowRight, RefreshCw, ArrowDown, ArrowUp, Radio, Clock, CirclePause, Copy, QrCode, CalendarPlus, Smartphone, Monitor, Globe2, CalendarDays, MapPin, ChevronDown } from 'lucide-react';
 import { useCurrentUser } from '../contexts/AuthContext';
 import { apiFetch } from '../utils/api';
 import { formatBytes, translateProfile } from '../utils/ru';
@@ -48,6 +48,39 @@ async function responseError(response: Response, fallback: string) {
 }
 const formatTraffic = formatBytes;
 
+function EditClient({ client, close, saved }: { client: Client; close: () => void; saved: () => void }) {
+  const confirm = useConfirm();
+  const [original] = useState(client.name);
+  const [name, setName] = useState(original);
+  const dirty = name.trim() !== original;
+  const save = useMutation({
+    mutationFn: async () => {
+      const response = await apiFetch(`/api/v1/clients/${client.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() }),
+      }, 'edit-client');
+      if (!response.ok) throw new Error(await responseError(response, 'Не удалось изменить имя клиента.'));
+    },
+    onSuccess: saved,
+  });
+  async function dismiss() {
+    if (!dirty || await confirm({ title: 'Отменить изменения?', description: 'Введённые данные не сохранятся.', confirmText: 'Отменить изменения', tone: 'warning' })) close();
+  }
+  return <Drawer title="Переименовать клиента" dirty={dirty} busy={save.isPending} onClose={dismiss}>
+    <form id="edit-client" data-editable className="client-editor-form" onSubmit={event => {
+      event.preventDefault();
+      if (dirty && name.trim() && !save.isPending) save.mutate();
+    }}>
+      <p className="client-form-hint">Клиент № {client.id} · Ссылка подписки и настройки подключения сохранятся.</p>
+      <label>Имя клиента<input autoFocus required maxLength={64} disabled={save.isPending} value={name} onChange={e => setName(e.target.value)}/></label>
+      {save.isError && <p role="alert" className="client-form-error">{save.error.message}</p>}
+      <div className="flex flex-wrap gap-3">
+        <button type="submit" className="ui-button ui-button-primary" disabled={!dirty || !name.trim() || save.isPending}>{save.isPending ? 'Сохранение…' : 'Сохранить'}</button>
+        <button type="button" className="ui-button ui-button-secondary" disabled={save.isPending} onClick={dismiss}>Отмена</button>
+      </div>
+    </form>
+  </Drawer>;
+}
+
 const ClientsTable: React.FC<{ description?: string }> = ({ description = 'Пользователи, условия подписки и профили подключения' }) => {
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -83,7 +116,7 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
   const [groupEditor, setGroupEditor] = useState<ClientGroup | 'new' | null>(null);
   const q = params.get('q') || '';
   const status = params.get('status') || 'all';
-  const [panel, setPanel] = useState<{id:number; mode:'exit'|'renew'|'qr'} | null>(null);
+  const [panel, setPanel] = useState<{id:number; mode:'exit'|'renew'|'qr'|'edit'} | null>(null);
   const [notice, setNotice] = useState('');
   useEffect(() => {
     if (!notice) return;
@@ -341,6 +374,8 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
               <div className="name"><h2>{client.name}</h2><div className="flex"><small>№ {client.id}</small>
                 <label className="pick">{(isAdmin || (canIssue && client.can_change_group)) ? <><select aria-label={`Группа клиента ${client.name}`} value={client.group_id ?? ''} disabled={assignGroup.isPending || groups.isError || groups.isLoading} onChange={event => { setError(''); assignGroup.mutate({ id: client.id, groupId: event.target.value }); }}><option value="">Без группы</option>{groups.data?.groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select>{client.group?.name || "Без группы"}<ChevronDown /></> : <span>{client.group?.name || 'Без группы'}</span>}</label>
               </div></div>
+              {isAdmin && <button type="button" aria-label={`Переименовать клиента ${client.name}`} title="Переименовать клиента"
+                onClick={() => setPanel({id: client.id, mode: 'edit'})}><Pencil /></button>}
               <details className="settings-menu" name="client-menu" onKeyDown={e=>{if(e.key==='Escape') e.currentTarget.open=false;}}><summary aria-label={'Настройки клиента '+client.name}><SlidersHorizontal /></summary><div className="space-y-4">
         <p>{client.email || client.phone || '№ '+client.id}</p>
         <p>Всего трафика · {formatTraffic(client.traffic_total)}</p>
@@ -395,7 +430,9 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
       {notice && <div role="status">{notice}</div>}
     </div>
     {groupEditor && isAdmin && <GroupEditor group={groupEditor === 'new' ? null : groupEditor} onClose={() => setGroupEditor(null)} />}
-    {client && panel && <Drawer title={client.name} onClose={()=>setPanel(null)}>
+    {client && panel?.mode==='edit' && isAdmin && <EditClient key={client.id} client={client} close={()=>setPanel(null)}
+      saved={()=>{ setPanel(null); selectClient(client.id); setNotice('Имя клиента изменено'); void refresh(); }}/> }
+    {client && panel && panel.mode!=='edit' && <Drawer title={client.name} onClose={()=>setPanel(null)}>
       {panel.mode==='renew' && isAdmin && <SubscriptionEditor client={client} refresh={refresh}/>}
       {panel.mode==='exit' && isAdmin && <ClientExitRoute clientId={client.id} clientName={client.name}/>}
       {panel.mode==='qr' && canIssue && <div className="grid justify-items-center gap-4">
