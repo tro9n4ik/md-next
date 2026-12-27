@@ -59,7 +59,7 @@ class ClientCreate(BaseModel):
     @classmethod
     def validate_name(cls, value: str) -> str:
         value = value.strip()
-        if not 1 <= len(value) <= 64:
+        if not 1 <= len(value) <= 64 or not value.isprintable():
             raise ValueError("Имя должно содержать от 1 до 64 символов")
         return value
 
@@ -81,6 +81,11 @@ class ClientUpdate(BaseModel):
     expires_at: datetime | None = None
     monthly_traffic_limit: int | None = Field(default=None, ge=0, le=9007199254740991)
     cdn_monthly_traffic_limit: int | None = Field(default=None, ge=0, le=9007199254740991)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        return ClientCreate.validate_name(value) if value is not None else None
 
 
 class TrafficUpdate(BaseModel):
@@ -726,6 +731,12 @@ async def update_client(client_id: int, data: ClientUpdate, db: AsyncSession = D
     client = await db.get(Client, client_id)
     if client is None:
         raise HTTPException(status_code=404, detail="Клиент не найден")
+    if data.model_fields_set == {"name"}:
+        if data.name is not None and data.name != client.name:
+            client.name = data.name
+            await db.commit()
+            log_event("info", "client", "Имя клиента изменено", {"client_id": client.id})
+        return {"id": client.id, "name": client.name, "is_active": client.is_active, **limit_info(client)}
     was_active = client.is_active
     now = datetime.now(timezone.utc)
     try:
