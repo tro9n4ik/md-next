@@ -79,7 +79,12 @@ interface GeneratedInvite {
 }
 
 function safeHostingLink(value?: string | null): string | null {
-  try { const url = new URL(value || ''); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null; } catch { return null; }
+  const text = value?.trim();
+  if (!text || /[\\\s]/.test(text)) return null;
+  try {
+    const url = new URL(/^[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#]|$)/.test(text) ? 'https://'+text : text);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
 }
 
 const NumberField: React.FC<{ label: string; value: number; onChange: (value: number) => void; unit?: string; min?: number; max: number; disabled?: boolean }> = ({ label, value, onChange, unit, min = 0, max, disabled }) => (
@@ -479,11 +484,18 @@ const AdminNodesManager: React.FC = () => {
       <ul aria-label="Список нод" className="node-list panel-grid">{visibleNodes.map(({node, index}) => {
         const info=overview.data?.nodes.find(n=>n.id===node.id);
         const selected=route?.active_node?.id === node.id;
+        const hostingLink=safeHostingLink(node.hosting_url);
         return <li key={node.id} className="panel-box">
           <div className="node-heading">
             <span className="panel-symbol"><CountryFlag code={node.country_code}/></span>
             <div><h3>{node.name} · {cityName(info?.geo) || 'Город неизвестен'}</h3>
               <span>{node.host || 'Скрыт политикой доступа'}</span>
+              {node.hosting_url && <div className="node-hosting">
+                {hostingLink ? <a href={hostingLink} target="_blank" rel="noopener noreferrer"
+                  aria-label={`Открыть сайт хостера ${new URL(hostingLink).host} в новой вкладке`}>
+                  {new URL(hostingLink).host}<ExternalLink size={13} aria-hidden="true"/>
+                </a> : <span>{node.hosting_url}</span>}
+              </div>}
             </div>
             <span className="node-role" data-state={node.status!=='healthy'?'down':selected?'active':'reserve'}>
               {node.status!=='healthy' ? node.status==='disabled'?'Выключен':'Недоступен' : selected?'Активный':'Резерв'}
@@ -506,7 +518,7 @@ const AdminNodesManager: React.FC = () => {
             <dl><div className="panel-pair"><dt>Порт</dt><dd>{node.port}</dd></div>
           <div className="panel-pair"><dt>WARP</dt><dd>{info?.warp ? info.warp.ok ? 'Работает' : 'Ошибка проверки' : 'Нет проверки'}</dd></div>
             </dl>
-        <div className="mt-2 flex items-center gap-2">{node.hosting_url && !safeHostingLink(node.hosting_url) && <span className="text-xs text-neutral-600">{node.hosting_url}</span>}{safeHostingLink(node.hosting_url) && <a href={safeHostingLink(node.hosting_url)!} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-emerald-700 hover:underline"><ExternalLink size={12} />Хостер</a>}<button type="button" aria-label={`Изменить хостера: ${node.name}`} className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:underline" onClick={() => { hostingMutation.reset(); setConfigId(undefined); setHostingNode(node); setHostingDraft(node.hosting_url || ''); }}><Pencil size={12} />{node.hosting_url ? 'Изменить' : 'Указать хостера'}</button></div>
+        <div className="mt-2 flex items-center gap-2">{node.hosting_url && !hostingLink && <span className="text-xs text-neutral-600">{node.hosting_url}</span>}{hostingLink && <a href={hostingLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-emerald-700 hover:underline"><ExternalLink size={12} />Хостер</a>}<button type="button" aria-label={`Изменить хостера: ${node.name}`} className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:underline" onClick={() => { hostingMutation.reset(); setConfigId(undefined); setHostingNode(node); setHostingDraft(node.hosting_url || ''); }}><Pencil size={12} />{node.hosting_url ? 'Изменить' : 'Указать хостера'}</button></div>
         <div className="node-controls"><span className="mr-1 text-xs text-neutral-500"><span className="sr-only">Приоритет </span>#{node.priority + 1}</span>
           <button aria-label={`Поднять приоритет: ${node.name}`} disabled={index === 0 || reorderMutation.isPending} onClick={() => { const ids = nodes.map(item => item.id); [ids[index - 1], ids[index]] = [ids[index], ids[index - 1]]; reorderMutation.mutate(ids); }} className="ui-button ui-button-secondary !min-h-9 !p-2"><ArrowUp size={16} /></button>
           <button aria-label={`Опустить приоритет: ${node.name}`} disabled={index === nodes.length - 1 || reorderMutation.isPending} onClick={() => { const ids = nodes.map(item => item.id); [ids[index + 1], ids[index]] = [ids[index], ids[index + 1]]; reorderMutation.mutate(ids); }} className="ui-button ui-button-secondary !min-h-9 !p-2"><ArrowDown size={16} /></button>

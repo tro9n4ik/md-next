@@ -44,6 +44,7 @@ SUBSCRIPTION_WINDOW = 60
 
 
 class ClientCreate(BaseModel):
+    request_id: uuid.UUID | None = None
     name: str
     group_id: int | None = Field(default=None, gt=0)
     exit_node_id: int | None = Field(default=None, gt=0, le=2147483647, strict=True)
@@ -327,6 +328,29 @@ async def set_client_exit(client_id: int, data: ClientExitUpdate, db: AsyncSessi
         return client_exit_summary(client, nodes, await common_exit(db, nodes))
 
 
+def _creation_key(actor_id: int, request_id: uuid.UUID) -> str:
+    return f"client.creation.{actor_id}.{request_id.hex}"
+
+
+async def _created_client(db, key):
+    record = await db.get(Setting, key)
+    if record is None:
+        return None
+    data = json.loads(record.value)
+    client = await db.get(Client, data["id"])
+    # SQLite может повторно использовать номер удалённой записи.
+    if not client or utc(client.created_at).isoformat() != data["created"]:
+        raise HTTPException(409, "Созданный клиент уже удалён. Откройте новую форму.")
+    return {"client": {"id": client.id}, "recovered": True}
+
+
+@router.get("/creation/{request_id}")
+async def creation_result(request_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                          current_user: User = Depends(require_subscription_issuer)):
+    result = await _created_client(db, _creation_key(current_user.id, request_id))
+    return result or {"client": None}
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_client(client_data: ClientCreate, db: AsyncSession = Depends(get_db), current_user: User = Depends(require_subscription_issuer)):
     return await create_client_record(client_data, db, created_by_id=current_user.id, is_admin=current_user.role == "admin")
@@ -340,6 +364,12 @@ async def create_client_record(client_data: ClientCreate, db: AsyncSession, *, c
 
 async def _create_client_record(client_data: ClientCreate, db: AsyncSession, *, created_by_id: int | None, is_admin: bool, profile_access: dict[str, bool] | None = None):
     """Shared transaction for the authenticated panel and administrator Telegram bot."""
+    key = None
+    if client_data.request_id and created_by_id is not None:
+        key = _creation_key(created_by_id, client_data.request_id)
+        existing = await _created_client(db, key)
+        if existing:
+            return existing
     if client_data.group_id is not None and await db.get(ClientGroup, client_data.group_id) is None:
         raise HTTPException(status_code=404, detail="Группа не найдена")
     if client_data.exit_node_id is not None and not is_admin:
@@ -369,6 +399,10 @@ async def _create_client_record(client_data: ClientCreate, db: AsyncSession, *, 
     db.add(client)
     try:
         await db.flush()
+        if key:
+            # Результат и клиент фиксируются одной транзакцией до ответа браузеру.
+            db.add(Setting(key=key, value=json.dumps({"id": client.id, "created": utc(client.created_at).isoformat()})))
+            await db.flush()
         profiles = await create_profiles(db, client)
         if profile_access is not None:
             for profile in profiles:
