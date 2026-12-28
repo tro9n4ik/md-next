@@ -38,7 +38,7 @@ const SubscriptionFields: React.FC<{ value: SubscriptionValues; onChange: (value
       <input required type="number" min="0.001" step="any" max="8388607" value={value.cdnQuotaGB} onChange={event => change('cdnQuotaGB', event.target.value || '0')} className={input} />
     </label>}
     </div>
-    <p className="text-xs text-neutral-500">Продление не обнуляет трафик. Лимиты обновляются ежемесячно с даты создания клиента. Трафик обхода БС входит в общий лимит. Когда отдельный лимит исчерпан, отключается только обход БС.</p>
+    <p className="text-xs text-neutral-500">{editing && 'Продление не обнуляет трафик. '}Лимиты обновляются ежемесячно с даты создания клиента. Трафик обхода БС входит в общий лимит. Когда отдельный лимит исчерпан, отключается только обход БС.</p>
   </div>;
 };
 

@@ -203,23 +203,56 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
     void queryClient.invalidateQueries({ queryKey: ['clientGroups'] });
     void queryClient.invalidateQueries({ queryKey: ['clientExitOptions'] });
   };
+  const operation = React.useRef<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
   const createMutation = useMutation({
     mutationFn: async () => {
       const selectedGroup = newGroupId ?? (groupFilter !== '0' ? groupFilter : '');
+      const payload = subscriptionPayload(subscription);
+      const request_id = operation.current ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+      const body = JSON.stringify({ request_id, name, phone, email, group_id: selectedGroup ? Number(selectedGroup) : null,
+        ...(isAdmin ? { exit_node_id: newExitId } : {}), ...payload });
       const response = await apiFetch('/api/v1/clients', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, phone, email, group_id: selectedGroup ? Number(selectedGroup) : null, ...(isAdmin ? { exit_node_id: newExitId } : {}), ...subscriptionPayload(subscription) }),
-      }, 'new-client-drawer');
-      if (!response.ok) throw new Error(await responseError(response, 'Не удалось создать клиента'));
-      return response.json();
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      }, 'new-client-drawer').catch(() => null);
+      if (response && !response.ok && response.status < 500) {
+        setUncertain(false);
+        throw new Error(await responseError(response, 'Не удалось создать клиента'));
+      }
+      const result = response?.ok ? await response.json().catch(() => null) : null;
+      if (result?.client?.id) return result;
+      setChecking(true);
+      try {
+        for (const delay of [1000, 2000, 3000, 4000]) {
+          await new Promise(resolve => setTimeout(resolve, delay));
+          const status = await apiFetch('/api/v1/clients/creation/' + request_id, {
+            cache: 'no-store', signal: AbortSignal.timeout(4000),
+          }).catch(() => null);
+          const saved = status?.ok ? await status.json().catch(() => null) : null;
+          if (saved?.client?.id) return saved;
+        }
+      } finally {
+        setChecking(false);
+      }
+      setUncertain(true);
+      throw new Error('Не удалось подтвердить создание. Повторите отправку в этой форме, чтобы избежать дубля.');
     },
     onSuccess: (result) => {
+      operation.current = null;
+      setUncertain(false);
       // Закрываем форму до перехода, чтобы снять защиту несохранённых изменений.
-      flushSync(() => setSubmitted(true));
+      flushSync(() => {
+        window.dispatchEvent(new CustomEvent('api:mutation-saved', {
+          detail: { scope: document.getElementById('client-create-dialog') },
+        }));
+        setSubmitted(true);
+      });
       setName(''); setPhone(''); setEmail(''); setError(''); setNewGroupId(null);
       setNewExitId(null);
       setSubscription({ period: 'month', date: '', quotaGB: '', cdnQuotaGB: '' });
-      navigate(`/clients/${result.client.id}/access`);
+      // Дождаться снятия блокировки перехода после закрытия диалога.
+      window.setTimeout(() => navigate(`/clients/${result.client.id}/access`, { replace: true }), 0);
     },
     onError: (reason: Error) => setError(reason.message),
     onSettled: refreshClients,
@@ -278,19 +311,29 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
     refreshClients();
     await queryClient.invalidateQueries({queryKey:['clientProfiles',client?.id]});
   };
-  const creation = createModalOpen && canIssue && !submitted && <Drawer title="Добавить клиента"
+  const closeCreation = () => navigate('/clients?' + params.toString(), { replace: true });
+  const creation = createModalOpen && canIssue && !submitted && <Drawer id="client-create-dialog" title="Добавить клиента"
     dirty={!!(name || phone || email || newExitId !== null || newGroupId !== null || subscription.period!=='month' || subscription.quotaGB || subscription.cdnQuotaGB || subscription.date)} busy={createMutation.isPending}
-    onClose={()=>navigate('/clients?'+params.toString(),{replace:true})}>
-      <form id="new-client-drawer" data-editable onSubmit={event => { event.preventDefault(); setError(''); createMutation.mutate(); }} className="client-editor-form ui-card new-client-form">
-        <p className="client-form-hint">Создадим подписку и профили всех включённых протоколов.</p>
-        {error && <div role="alert" className="client-form-error">{error}</div>}
+    onClose={closeCreation}>
+      <form id="new-client-drawer" data-editable onSubmit={event => { event.preventDefault(); if (!createMutation.isPending) { setError(''); createMutation.mutate(); } }} className="client-editor-form client-create-form">
+        <fieldset disabled={createMutation.isPending || uncertain}>
+        <div className="create-pair">
         <label>Имя клиента<input autoFocus required maxLength={64} value={name} onChange={event => setName(event.target.value)} placeholder="Имя или название" /></label>
         <label>Группа<select aria-label="Группа" disabled={groups.isLoading || groups.isError} value={newGroupId ?? (groupFilter !== '0' ? groupFilter : '')} onChange={event => setNewGroupId(event.target.value)}><option value="">Без группы</option>{groups.data?.groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
-        <label>Телефон <span>необязательно</span><input value={phone} onChange={event => setPhone(event.target.value)} placeholder="+7 …" /></label>
-        <label>Электронная почта <span>необязательно</span><input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="mail@example.com" /></label>
+        </div>
+        <details><summary>Контактные данные <span>необязательно</span></summary>
+        <div className="create-pair">
+        <label>Телефон<input type="tel" value={phone} onChange={event => setPhone(event.target.value)} placeholder="+7 …" /></label>
+        <label>Электронная почта<input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="mail@example.com" /></label>
+        </div></details>
         {isAdmin && (exits.data ? <ExitNodeSelect options={exits.data} value={newExitId} onChange={setNewExitId} disabled={createMutation.isPending} /> : <p className="client-form-hint">Общий маршрут панели. Индивидуальный выход можно выбрать в карточке клиента после создания.</p>)}
-        <div className="client-subscription-fields"><h3>Условия подписки</h3><SubscriptionFields value={subscription} onChange={setSubscription} /></div>
-        <button disabled={createMutation.isPending || groups.isLoading || groups.isError} className="ui-button ui-button-primary">{createMutation.isPending ? 'Создаём…' : 'Создать клиента'}<ArrowRight size={16} /></button>
+        <div className="client-subscription-fields"><h3>Условия подписки</h3><SubscriptionFields columns value={subscription} onChange={setSubscription} /></div>
+        </fieldset>
+        {error && <div role="alert" className="client-form-error">{error}</div>}
+        <div className="create-actions">
+        <button type="button" className="ui-button ui-button-secondary" disabled={createMutation.isPending} onClick={closeCreation}>Отмена</button>
+        <button disabled={createMutation.isPending || groups.isLoading || groups.isError} className="ui-button ui-button-primary">{checking ? 'Проверяем результат…' : createMutation.isPending ? 'Создаём…' : uncertain ? 'Повторить отправку' : 'Создать клиента'}<ArrowRight size={16} /></button>
+        </div>
       </form>
     </Drawer>;
 
@@ -298,7 +341,7 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
     {creation}
     <div className="people">
       <div className="flex heading"><h1>Клиенты</h1>
-        {canIssue && <button className="primary" onClick={() => {setError(''); setSubmitted(false); setNewGroupId(null); setCreateOpen(true);}}><Plus />Добавить клиента</button>}
+        {canIssue && <button className="primary" onClick={() => {setError(''); setSubmitted(false); operation.current = null; setUncertain(false); setNewGroupId(null); setCreateOpen(true);}}><Plus />Добавить клиента</button>}
       </div>
       {!isAdmin && <p>{description}</p>}
       <nav className="summary" aria-label="Статус клиентов">
@@ -335,7 +378,7 @@ const ClientsTable: React.FC<{ description?: string }> = ({ description = 'По�
         </div>
       </div>
       {groups.isError && <button onClick={()=>groups.refetch()}>Повторить загрузку групп</button>}
-      {error && <p role="alert">{error}</p>}
+      {!createModalOpen && error && <p role="alert">{error}</p>}
       {clientsQuery.isError && <button onClick={()=>clientsQuery.refetch()}>Повторить загрузку клиентов</button>}
       {clientsQuery.isLoading && <p>Загрузка клиентов…</p>}
       {clientsQuery.data && !rows.length && <p>Клиенты не найдены</p>}

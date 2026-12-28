@@ -673,3 +673,24 @@ html[data-theme=dark] .node-rates > div + div svg { color:#78c7ff; }
   .personal-editor :is(.settings-subscription-editor,.advice-editor,.personal-preview,.settings-save-bar) { padding:14px; }
   .personal-editor .settings-save-bar button { width:100%; }
 }
+
+.node-hosting { margin-top:4px; font-size:13px; overflow-wrap:anywhere; }
+.node-hosting a { display:inline-flex; align-items:center; gap:5px; color:var(--accent); }
+.node-hosting a:hover { text-decoration:underline; }
+html[data-theme] #client-create-dialog { width:min(740px,94vw); max-width:94vw; padding:clamp(16px,3vw,26px); }
+.client-create-form fieldset { display:grid; gap:18px; min-width:0; }
+.client-create-form .create-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.client-create-form summary { cursor:pointer; font-size:14px; font-weight:500; }
+.client-create-form summary span { color:var(--muted); font-size:12px; margin-left:6px; }
+.client-create-form details .create-pair { margin-top:12px; }
+.client-create-form .client-subscription-fields { padding-top:18px; border-top:1px solid var(--line); }
+.client-create-form h3 { font-weight:600; margin-bottom:12px; }
+.create-actions { display:flex; justify-content:flex-end; gap:10px; padding-top:16px; border-top:1px solid var(--line); }
+@media (min-width:740px) {
+  .client-create-form .access-fields-columns { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .client-create-form .access-fields-columns > div:first-child { grid-column:auto; }
+}
+@media (max-width:560px) {
+  .client-create-form :is(.create-pair,.access-fields-columns) { grid-template-columns:minmax(0,1fr); }
+  .create-actions { flex-wrap:wrap; }
+}
