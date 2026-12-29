@@ -80,8 +80,8 @@ class ClientService:
             elif profile.kind == "hysteria2" and profile.auth:
                 hysteria_clients.append({"auth": profile.auth, "email": email})
 
-        from app.services.service_routes import KEY, decode_routes, service_rules
-        stored_settings = (await db.execute(select(Setting).where(Setting.key.in_([KEY, "warp.usage", "warp.proxy_port", "warp.node_id", "warp.node_port"])))).scalars().all()
+        from app.services.service_routes import KEY, YOUTUBE_KEY, decode_routes, service_rules, youtube_rules
+        stored_settings = (await db.execute(select(Setting).where(Setting.key.in_([KEY, YOUTUBE_KEY, "warp.usage", "warp.proxy_port", "warp.node_id", "warp.node_port"])))).scalars().all()
         setting_values = {item.key: item.value for item in stored_settings}
         warp_usage = setting_values.get("warp.usage", "off")
         use_stored_node = active_node is _USE_STORED_ACTIVE_NODE
@@ -123,9 +123,24 @@ class ClientService:
             xray_routing_rules = await build_adblock_rules(db, profiles, kinds)
             xray_routing_rules += build_client_exit_rules(profiles, kinds, nodes_by_id, common_rules)
             routes = decode_routes(setting_values.get(KEY, "{}"))
-            if routes:
+            youtube = None
+            prefer_ru = YOUTUBE_KEY in setting_values
+            if routes or prefer_ru:
                 # Индивидуальные выходы и запреты важнее общих назначений сервисов.
                 xray_routing_rules.extend(r for r in common_rules if r["outboundTag"] == "block")
+                if prefer_ru:
+                    import json
+                    routes.pop("youtube", None)
+                    choice = json.loads(setting_values[YOUTUBE_KEY])
+                    candidate = nodes_by_id.get(choice.get("node_id"))
+                    if (warp_usage != "off" and candidate and candidate.secret
+                            and choice.get("port") in (40000, 40001)
+                            and (choice["port"] == 40000 or warp_port == 40001)):
+                        youtube = choice
+                    active = nodes_by_id.get(warp_node_id)
+                    fallback = "direct" if direct_route else node_fallback_tag
+                    tag = f"node-{active.id}" if active and active.secret else fallback
+                    xray_routing_rules += youtube_rules(tag, youtube)
                 xray_routing_rules += service_rules(routes, nodes_by_id, warp_usage != "off")
                 common_rules = [r for r in common_rules if r["outboundTag"] != "block"]
             xray_routing_rules += common_rules
@@ -160,6 +175,7 @@ class ClientService:
             "warp_usage": warp_usage,
             "warp_port": warp_port,
             "warp_node_id": warp_node_id,
+            "youtube_exit": youtube,
             "node_fallback_tag": node_fallback_tag,
             "unavailable_selected_node": use_stored_node and active_node is None and bool(selected_setting and (selected_setting.value or "").isdecimal()),
             "routing_rules": xray_routing_rules,

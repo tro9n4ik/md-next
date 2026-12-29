@@ -1,4 +1,4 @@
-import { useServiceRoutes } from '../utils/serviceRoutes';
+import { useWarpRoutes } from '../components/ServiceRoutes';
 import { useConfirm } from '../contexts/ConfirmationContext';
 import Drawer from '../components/ui/Drawer';
 import { base, useOverview } from '../utils/nodeOverview';
@@ -7,7 +7,7 @@ import { WarpNodes, type Result } from '../components/NodeInsights';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { Cloud, Loader2, Sparkles, ArrowRight, RefreshCw, Globe, Server, ShieldCheck, Network, ChevronRight, Activity, CircleHelp, Gamepad2, Bot } from 'lucide-react';
+import { Cloud, Loader2, Sparkles, ArrowRight, RefreshCw, Globe, Server, ShieldCheck, Network, ChevronRight, Activity, CircleHelp, Gamepad2, Bot, PlayCircle } from 'lucide-react';
 import Switch from '../components/ui/Switch';
 import WarpUplinkCard from '../components/WarpUplinkCard';
 import { apiFetch } from '../utils/api';
@@ -30,7 +30,12 @@ export default function WarpPage() {
   const [notice, setNotice] = useState('');
   const [testResult, setTestResult] = useState<{target: string; trace: {ip: string; country: string; warp: string}} | null>(null);
   const status = useQuery<{enabled: boolean; paused?: boolean; ipv4_only: boolean; controls_ready: boolean; node_id: number | null; name: string; instruction?: string}>({queryKey: ['warp-status'], queryFn: () => request('status'), refetchInterval: 15000});
-  const serviceRoutes = useServiceRoutes();
+  const routes = useWarpRoutes(() => {
+    setNotice('Выход для сервиса изменён');
+    void client.invalidateQueries({queryKey: ['routing_rules']});
+    void client.invalidateQueries({queryKey: ['warp-gemini-monitor']});
+  });
+  const serviceRoutes = routes.query;
   const presets = useQuery<{presets: WarpPreset[]}>({queryKey: ['warp-presets'], queryFn: () => request('presets')});
   const gemini = useQuery<GeminiMonitorState>({queryKey: ['warp-gemini-monitor'], queryFn: () => request('gemini/monitor'), refetchInterval: 15000});
   const refresh = () => { void serviceRoutes.refetch(); client.invalidateQueries({queryKey: ['warp-status']}); client.invalidateQueries({queryKey: ['warp-presets']}); client.invalidateQueries({queryKey: ['warp-gemini-monitor']}); client.invalidateQueries({queryKey: ['warp-uplink']}); client.invalidateQueries({queryKey: ['routing_rules']}); };
@@ -47,7 +52,7 @@ export default function WarpPage() {
         throw new Error('Узел изменился или недоступен. Проверьте выход и повторите действие.');
       return request('rotate-ip', 'POST');
     },
-    onMutate:()=>{setNotice('');setTestResult(null);setRotation(null);},
+    onMutate:()=>{region.reset();setNotice('');setTestResult(null);setRotation(null);},
     onSuccess:(data,expected)=>{
       setRotation({target:expected,oldIp:data.old_ip,newIp:data.new_ip,changed:data.changed});
       refresh();
@@ -57,10 +62,27 @@ export default function WarpPage() {
   });
   const geminiToggle = useMutation({mutationFn: (enabled: boolean) => request('gemini/monitor', 'PUT', {enabled}), onSuccess: data => {client.setQueryData(['warp-gemini-monitor'], data); setNotice('Автопроверка Gemini ' + (data.enabled ? 'включена' : 'выключена'));}, onError: (error: Error) => setNotice(error.message)});
   const geminiCheck = useMutation({mutationFn: () => request('gemini/check', 'POST'), onSuccess: async () => {setNotice(''); await client.invalidateQueries({queryKey: ['warp-gemini-monitor']});}, onError: (error: Error) => setNotice(error.message)});
-  const busy = toggle.isPending || presetMutation.isPending || test.isPending || ipv4.isPending || rotate.isPending || geminiToggle.isPending || geminiCheck.isPending;
+  const preference = serviceRoutes.data?.youtube_ru;
+  const preferred = preference != null;
+  const regionalNode = routes.nodes.data?.find(n=>n.id===preference?.node_id);
+  const preferRussia = useMutation({
+    mutationFn: (enabled:boolean) => request('youtube/preference','PUT',{enabled}),
+    onSettled: async () => { await serviceRoutes.refetch(); },
+  });
+  const region = useMutation({
+    mutationFn: async () => {
+      const data = await request('youtube/region', 'POST');
+      if (data.node_id !== status.data?.node_id) throw new Error('Активный узел изменился. Повторите проверку.');
+      return { target, checkedAt:Date.now(), code:data.google_country as string | null };
+    },
+  });
+  const busy = preferRussia.isPending || routes.save.isPending || region.isPending || toggle.isPending || presetMutation.isPending || test.isPending || ipv4.isPending || rotate.isPending || geminiToggle.isPending || geminiCheck.isPending;
   const assigned = serviceRoutes.data?.routes;
-  const usesWarp = (preset:WarpPreset) => assigned?.[preset.key] ? assigned[preset.key]==='warp' : preset.state.total > 0;
-  const enabledCount = presets.data?.presets.filter(usesWarp).length || 0;
+  const usesWarp = (preset:WarpPreset) => preset.key==='youtube' && preferred ? !!preference?.node_id && !!serviceRoutes.data?.warp : assigned?.[preset.key] ? assigned[preset.key]==='warp' : preset.state.total > 0;
+  const youtube = serviceRoutes.data?.services.find(service=>service.key==='youtube');
+  const allPresets: WarpPreset[] = presets.data?.presets.slice() ?? [];
+  if (youtube) allPresets.unshift({...youtube, description:'', state:{total:0,missing:0,extra:0}});
+  const enabledCount = allPresets.filter(usesWarp).length;
   const result = gemini.data?.result;
   const countryCode = result?.country?.toUpperCase();
   const countryName = countryCode && /^[A-Z]{2}$/.test(countryCode)
@@ -83,7 +105,7 @@ export default function WarpPage() {
     return {results,failed};
   }});
   const [presetFilter, setPresetFilter] = useState('');
-  const services = (presets.data?.presets || []).filter(preset =>
+  const services = allPresets.filter(preset =>
     (!selectedOnly || usesWarp(preset)) &&
     [preset.title,...preset.domains].join(' ').toLowerCase().includes(presetFilter.trim().toLowerCase()));
   const lastChange = rotation?.target === target ? rotation : null;
@@ -109,7 +131,7 @@ export default function WarpPage() {
       <div className="warp-overview">
         <div className="warp-overview-item"><span className="warp-detail-icon"><Server size={18} /></span><div><span>Активная нода</span><b>{status.data?.name || 'Не выбрана'}</b></div><Link to="/nodes" aria-label="Управление нодами"><ArrowRight size={17} /></Link></div>
         <div className="warp-overview-item"><span className="warp-detail-icon"><Network size={18} /></span><div><span>Режим адресов</span><b>{status.data ? status.data.ipv4_only ? 'Только IPv4' : 'IPv4 и IPv6' : '—'}</b></div></div>
-        <div className="warp-overview-item"><span className="warp-detail-icon"><Sparkles size={18} /></span><div><span>Выбрано сервисов</span><b>{presets.data ? `${enabledCount} из ${presets.data.presets.length}` : '—'}</b></div></div>
+        <div className="warp-overview-item"><span className="warp-detail-icon"><Sparkles size={18} /></span><div><span>Выбрано сервисов</span><b>{presets.data ? `${enabledCount} из ${allPresets.length}` : '—'}</b></div></div>
       </div>
       {status.data?.instruction && <p className="warp-inline-notice">{status.data.instruction}</p>}
       {status.isError && <p role="alert" className="warp-inline-error">Не удалось загрузить состояние WARP. <button onClick={() => status.refetch()}>Повторить</button></p>}
@@ -121,8 +143,11 @@ export default function WarpPage() {
 
     <div className="warp-main-grid">
       <section data-autosave className="ui-card warp-services">
-        <div className="warp-section-heading"><span className="warp-section-icon"><Sparkles size={20} /></span><div><h2>Пресеты WARP</h2><p>Переключатели сразу меняют правила маршрутизации</p></div></div>
+        <div className="warp-section-heading"><span className="warp-section-icon"><Sparkles size={20} /></span><div><h2>Пресеты WARP</h2><p>Выберите выход для каждого сервиса. WARP следует за активным узлом.</p></div></div>
         {presets.isError && <p role="alert" className="warp-inline-error">Не удалось загрузить пресеты. <button onClick={() => presets.refetch()}>Повторить</button></p>}
+        {(serviceRoutes.isError || routes.nodes.isError || routes.save.isError) && <p role="alert" className="warp-inline-error">
+          {routes.save.error?.message || 'Не удалось загрузить выходы сервисов.'} <button onClick={()=>{routes.save.reset();void serviceRoutes.refetch();void routes.nodes.refetch();}}>Обновить</button>
+        </p>}
         {assigned?.gemini && assigned.gemini!=='warp' && <p className="warp-ip-note">Gemini идёт в обход WARP. Автопроверка Gemini приостановлена.</p>}
         {presets.data && <div className="filter-line">
             <input type="search" className="ui-input" value={presetFilter} onChange={event=>setPresetFilter(event.target.value)} aria-label="Поиск сервисов WARP" placeholder="Сервис или домен"/>
@@ -133,17 +158,59 @@ export default function WarpPage() {
             {services.map(preset => {
             const applied = usesWarp(preset);
             const fixed = assigned?.[preset.key];
-            const Icon = preset.key === 'hill-climb-racing-2' ? Gamepad2 : preset.key === 'gemini' ? Sparkles : preset.key === 'claude' ? Bot : preset.key === 'chatgpt' ? Bot : Globe;
+            const isYoutube = preset.key === 'youtube';
+            const selected = routes.options.find(o=>o.id===fixed);
+            const Icon = isYoutube ? PlayCircle : preset.key === 'hill-climb-racing-2' ? Gamepad2 : preset.key === 'gemini' ? Sparkles : preset.key === 'claude' ? Bot : preset.key === 'chatgpt' ? Bot : Globe;
             return <article key={preset.key} className={`warp-preset-card ${applied ? 'warp-preset-selected' : ''}`}>
-              <div className="warp-preset-top"><span className={`warp-preset-icon warp-preset-icon-${preset.key}`}><Icon size={22} strokeWidth={1.7} /></span><Switch label={preset.title} checked={applied} disabled={!!fixed || busy || presets.isFetching} onChange={enabled => presetMutation.mutate({key: preset.key, action: enabled ? 'apply' : 'remove'})} /></div>
-              <h3>{preset.title}</h3><p className="warp-preset-state">{fixed ? <a href="#/routing">{fixed==='warp' ? 'WARP' : fixed==='direct' ? 'Прямой выход' : 'Отдельный узел'} · Изменить маршрут</a> : applied ? status.data?.paused ? 'Выбран · WARP приостановлен' : status.data?.enabled ? 'Выбран для WARP' : 'Выбран · WARP выключен' : 'Не выбран'}</p>
+              <div className="warp-preset-top">
+                <span className={`warp-preset-icon warp-preset-icon-${preset.key}`}><Icon size={22} strokeWidth={1.7} /></span>
+                <h3>{preset.title}</h3>
+                 {isYoutube && <><span className="text-sm">Предпочитать РФ</span>
+                  <Switch label="YouTube · Предпочитать РФ" checked={preferred}
+                    disabled={busy || serviceRoutes.isError || (!preferred && !serviceRoutes.data?.warp)}
+                    onChange={async enabled=>{
+                      if (await confirm({title:enabled?'Предпочитать регион РФ?':'Вернуть прежний выход YouTube?',
+                        description:(enabled?'Лента и API пойдут через доступный WARP с регионом RU. Если его нет, используется активный узел. Видео остаётся на активном узле. ':'')+'Соединения могут ненадолго прерваться.',
+                        confirmText:'Применить',tone:'warning'})) preferRussia.mutate(enabled);
+                    }} /></>}
+                {!fixed && !isYoutube && <Switch label={preset.title} checked={applied}
+                  disabled={busy || presets.isFetching || !assigned || serviceRoutes.isError}
+                  onChange={enabled => presetMutation.mutate({key:preset.key, action:enabled?'apply':'remove'})} />}
+              </div>
+              {isYoutube && preferRussia.isPending && <p role="status">Обновляем выход YouTube…</p>}
+              {isYoutube && preferRussia.isError && <p role="alert">{preferRussia.error.message}</p>}
+              {isYoutube && preferred ? <div className="warp-preset-state">
+                <p>{!serviceRoutes.data?.warp ? 'WARP приостановлен' : regionalNode
+                  ? 'Лента · RU через '+regionalNode.name+(preference?.port===40000?' · IPv4':'')
+                  : 'Выход RU не найден. Лента через активный узел'}</p>
+                <p>Видео · {status.data?.node_id ? status.data.name : 'По правилам резервирования'}</p>
+                <p>Проверяем регион YouTube каждую минуту. Рекомендации зависят и от аккаунта.</p>
+              </div> : <details className="warp-preset-details">
+                <summary>Выход · {selected?.name || (fixed ? 'Узел недоступен' : 'По общим правилам')} <ChevronRight size={14}/></summary>
+                <select aria-label={'Выход · '+preset.title} value={fixed || 'auto'} disabled={busy || !assigned || serviceRoutes.isError || routes.nodes.isLoading}
+                onChange={e=>void routes.change(preset.key,preset.title,e.target.value)}>
+                {fixed && !selected && <option value={fixed} disabled>Узел недоступен</option>}
+                {routes.options.map(o=><option key={o.id} value={o.id} disabled={o.disabled}>{o.name}</option>)}
+                </select>
+                {preset.key==='gemini' && <p>Маршрут затрагивает и общие домены Google, включая вход в аккаунт.</p>}
+              </details>}
+              {!(isYoutube && preferred) && fixed && (!selected || selected.disabled) && <p role="alert">Выход недоступен. Трафик сервиса блокируется.</p>}
+              {!isYoutube && !fixed && applied && <p className="warp-preset-state">{status.data?.paused ? 'Выбран · WARP приостановлен' : status.data?.enabled ? 'Выбран для WARP' : 'Выбран · WARP выключен'}</p>}
+              {isYoutube && !preferred && <div className="warp-preset-state">
+                <button type="button" className="warp-text-link" disabled={busy || !status.data?.node_id || status.isError}
+                  onClick={()=>region.mutate()}>{region.isPending?'Проверяем…':'Проверить регион Google через WARP'}</button>
+                {region.isError && <p role="alert">{region.error.message}</p>}
+                {region.data?.target===target && <p role="status">{status.data?.name} · Google · {region.data.code || 'Регион не определён'} · {new Date(region.data.checkedAt).toLocaleTimeString('ru-RU')}</p>}
+                {!serviceRoutes.data?.warp && <p>Для включения выберите активный узел и включите WARP.</p>}
+                <p>Для российского контента ищите выход RU. Рекомендации зависят и от настроек YouTube.</p>
+              </div>}
               <details className="warp-preset-details"><summary>Домены · {preset.domains.length} <ChevronRight size={13} /></summary><p>{preset.description}</p><div className="warp-domain-list">{preset.domains.map(domain => <span key={domain}>{domain}</span>)}</div></details>
-              {!fixed && applied && preset.state.missing > 0 && <p className="warp-preset-warning">Набор правил неполный. Выключите и включите пресет для обновления.</p>}
+              {!isYoutube && !fixed && applied && preset.state.missing > 0 && <p className="warp-preset-warning">Набор правил неполный. Выключите и включите пресет для обновления.</p>}
             </article>;
           })}
         </div>}
         {!presets.isLoading && !presets.isError && presets.data?.presets.length === 0 && <p className="warp-empty">Список сервисов пока пуст.</p>}
-        <div className="warp-autosave-note"><ShieldCheck size={15} /><span>Изменения сохраняются автоматически. При выключенном WARP выбранные пресеты сохраняются.</span></div>
+        <div className="warp-autosave-note"><ShieldCheck size={15} /><span>Личные маршруты и запреты имеют приоритет. Если выбранный узел или закреплённый WARP отключён, трафик сервиса блокируется.</span></div>
       </section>
 
       <section data-autosave className="ui-card warp-connection">
