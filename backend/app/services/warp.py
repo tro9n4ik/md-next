@@ -123,14 +123,14 @@ class WarpService:
         return await test_node_proxy(node, 40002, request, control=True, uplink_port=uplink_port)
 
     @classmethod
-    async def test_target(cls, db: AsyncSession, target: dict | None = None) -> dict[str, str]:
+    async def test_target(cls, db: AsyncSession, target: dict | None = None, *, probe=None) -> dict[str, str]:
         target = target if target is not None else await cls.target(db)
         if not target["node_id"]:
             raise ValueError("Выберите активную ноду на странице «Узлы». WARP работает только через ноду.")
         from app.services.warp_node import test_node_proxy
         node = await db.get(Node, target["node_id"])
         from app.services.node_uplink import get_uplink_port
-        return await test_node_proxy(node, target["port"], cls.test_proxy, uplink_port=await get_uplink_port(db))
+        return await test_node_proxy(node, target["port"], probe or cls.test_proxy, uplink_port=await get_uplink_port(db))
 
     @classmethod
     async def get_port(cls, db: AsyncSession, fallback: Optional[int] = None) -> int:

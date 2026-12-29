@@ -5,6 +5,17 @@ from app.services.client_exit import selectable
 from app.services.warp_presets import list_presets
 
 KEY = "routing.services.v1"
+YOUTUBE_KEY = "routing.youtube.prefer_ru"
+
+
+def youtube_rules(active_tag, regional):
+    domains = SERVICES["youtube"][1]
+    return [
+        {"type": "field", "domain": ["domain:googlevideo.com"], "outboundTag": active_tag},
+        {"type": "field", "domain": ["domain:" + d for d in domains if d != "googlevideo.com"],
+         "outboundTag": "youtube-ru" if regional else active_tag},
+    ]
+
 # Сначала узкие исключения YouTube, затем общие домены Google.
 SERVICES = {
     "youtube": ("YouTube", [

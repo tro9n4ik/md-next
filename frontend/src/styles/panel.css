@@ -577,15 +577,11 @@ html[data-theme] .dashboard-page .dashboard-middle { align-items:stretch }
 .private-preview-note { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; font-size:14px; line-height:1.5; color:var(--ink); padding:14px 18px; border:1px solid var(--line); background:var(--soft); border-radius:14px }
 .private-preview-note strong { color:var(--accent); font-weight:600 }
 
-.service-routes > p,.service-tile details { color:var(--muted); font-size:13px; line-height:1.55; margin-top:10px }
-.service-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,345px),1fr)); gap:14px; margin-block:18px }
-.service-tile { background:var(--soft); border-radius:14px; padding:16px; border:1px solid var(--line); min-width:0; overflow-wrap:anywhere }
-.service-tile label span { display:flex; align-items:center; gap:9px; font-size:15px; font-weight:600 }
-.service-tile svg { color:var(--accent); flex:none }
-.service-tile select { width:100%; min-width:0; margin-top:14px; padding:10px; border-radius:9px; border:1px solid var(--line); font-size:14px }
-.service-tile summary { cursor:pointer }
-.service-routes [role=alert] { color:var(--warn); font-size:13px; margin-top:8px }
-.service-routes .page-actions { margin-top:16px; flex-wrap:wrap; justify-content:flex-end }
+.warp-services .warp-preset-card select { width:100%; min-width:0; margin:10px 0; padding:9px; font-size:13px; border:1px solid var(--line); background:var(--surface); color:var(--ink); border-radius:9px; }
+.warp-services .warp-preset-top h3 { margin:0; flex:1; }
+.warp-services .warp-preset-top { gap:10px; }
+.warp-services .warp-text-link { text-decoration:underline; text-underline-offset:3px; }
+@media (max-width:620px) { .warp-services .warp-preset-grid { grid-template-columns:minmax(0,1fr); } }
 
 .node-list .panel-box { container-type:inline-size; font-variant-numeric:tabular-nums; }
 .node-heading,.node-transport,.node-test-head,.node-test summary,.node-rates span { display:flex; align-items:center; gap:10px; }

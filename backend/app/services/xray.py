@@ -143,6 +143,12 @@ class XrayService:
             if warp_node_tag and warp_node_tag not in node_tags:
                 raise ValueError("Выбранная нода WARP отключена или отсутствует; переключите выход WARP")
             outbounds.append(warp_outbound(int(options.get("warp_port", 40000)), warp_node_tag))
+            youtube = options.get("youtube_exit")
+            if youtube:
+                tag = f"node-{youtube['node_id']}"
+                if tag not in node_tags:
+                    raise ValueError("Узел YouTube недоступен")
+                outbounds.append({**warp_outbound(youtube["port"], tag), "tag": "youtube-ru"})
 
         outbounds.append({
             "tag": "direct",

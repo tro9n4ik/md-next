@@ -108,6 +108,43 @@ async def check_uplink(db: AsyncSession = Depends(get_db)):
     return result
 
 
+class YoutubePreference(BaseModel):
+    enabled: bool
+
+
+@router.put("/youtube/preference")
+async def youtube_preference(request: YoutubePreference):
+    from app.services.youtube_monitor import configure
+    try:
+        await configure(request.enabled)
+    except ValueError as exc:
+        raise HTTPException(409, "Настройка изменилась. Обновите страницу.") from exc
+    except RuntimeError as exc:
+        raise HTTPException(502, "Не удалось применить выход YouTube.") from exc
+    return {"enabled": request.enabled}
+
+
+@router.post("/youtube/region")
+async def youtube_region(db: AsyncSession = Depends(get_db)):
+    """Проверка выхода WARP без смены IP и без запуска восстановления Gemini."""
+    from app.services.google_region import probe_google_region
+
+    async def probe(port, *, timeout):
+        trace = await WarpService.test_proxy(port, timeout=timeout)
+        if trace.get("warp") not in {"on", "plus"}:
+            raise HTTPException(502, "Не удалось подтвердить выход через WARP.")
+        return await probe_google_region(port, timeout=timeout)
+
+    target = await WarpService.target(db)
+    if not target["node_id"]:
+        raise HTTPException(409, "Сначала выберите активный узел.")
+    try:
+        result = await WarpService.test_target(db, target, probe=probe)
+    except (ValueError, RuntimeError, OSError, httpx.HTTPError, TimeoutError) as exc:
+        raise HTTPException(502, "Не удалось проверить регион Google через WARP.") from exc
+    return {"node_id": target["node_id"], "google_country": result.get("google_country") or None}
+
+
 @router.get("/gemini/monitor")
 async def get_gemini_monitor(db: AsyncSession = Depends(get_db)):
     from app.services.gemini_monitor import monitor_status

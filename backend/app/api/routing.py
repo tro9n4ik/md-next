@@ -114,11 +114,14 @@ async def apply_routing_rules(db: AsyncSession = Depends(get_db)):
 
 
 async def _services(db):
+    from app.services.service_routes import YOUTUBE_KEY
+    preference = await db.get(Setting, YOUTUBE_KEY)
     row = await db.get(Setting, KEY)
     usage = await db.get(Setting, "warp.usage")
     from app.services.warp import WarpService
     target = await WarpService.target(db)
     return {
+        "youtube_ru": json.loads(preference.value) if preference else None,
         "routes": decode_routes(row.value) if row else {},
         "warp": bool(usage and usage.value != "off" and target["node_id"]),
         "services": [{"key": key, "title": title, "domains": domains}
@@ -144,6 +147,8 @@ async def update_service_routes(data: ServiceChange, db: AsyncSession = Depends(
         raise HTTPException(422, "Неизвестный сервис")
     async with _route_lock:
         state = await _services(db)
+        if "youtube" in data.changes and state["youtube_ru"] is not None:
+            raise HTTPException(409, "Сначала выключите предпочтение РФ в WARP.")
         routes = state["routes"]
         if routes != data.previous:
             raise HTTPException(409, "Назначения уже изменились. Обновите страницу.")
