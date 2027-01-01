@@ -56,17 +56,15 @@ echo ""
 run_step() {
   local step_name="$1"
   shift
-  printf "  ▸ %-52s " "$step_name..."
+  printf "  ▸ %s...\n" "$step_name"
   if "$@" >> "$LOG_FILE" 2>&1; then
-    printf "[${GREEN}OK${NC}]\n"
+    printf "  [${GREEN}OK${NC}] %s\n" "$step_name"
   else
     printf "[${RED}FAIL${NC}]\n"
     echo ""
     echo -e "${RED}Ошибка при выполнении шага: $step_name${NC}"
     echo "Подробности см. в лог-файле: $LOG_FILE"
     echo "-------------------------------------------------"
-    echo "Последние 25 строк лога:"
-    tail -n 25 "$LOG_FILE"
     echo "-------------------------------------------------"
     exit 1
   fi
@@ -288,27 +286,53 @@ cat > "$b/rollback.sh" <<'ROLLBACK'
 #!/bin/bash
 set -eu
 b="$(dirname "$(readlink -f "$0")")"
-systemctl stop warp-svc || true
-systemctl disable warp-svc || true
-DEBIAN_FRONTEND=noninteractive apt-get remove -y cloudflare-warp
+rc=0
+if dpkg-query -W -f='${db:Status-Status}' cloudflare-warp 2>/dev/null | grep -Eq '^(installed|unpacked|half-installed|half-configured|triggers-awaited|triggers-pending)$'; then
+  systemctl stop warp-svc || true
+  systemctl disable warp-svc || true
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 remove -y cloudflare-warp || rc=$?
+fi
 for f in /etc/apt/sources.list.d/cloudflare-client.list /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg; do
   n="$(basename "$f")"
   if [ -f "$b/$n" ]; then cp -a "$b/$n" "$f"; else rm -f -- "$f"; fi
 done
+exit "$rc"
 ROLLBACK
 chmod 700 "$b/rollback.sh"
 trap 'code=$?; if [ "$code" -ne 0 ]; then bash "$b/rollback.sh"; fi' EXIT
+# Для блокировки списков apt update нужен отдельный ограниченный повтор.
+warp_apt() {
+  local output rc attempt=0
+  echo "  ▸ WARP · apt-get $*" >&3
+  while :; do
+    if output=$(LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 \
+        -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 "$@" 2>&1); then
+      printf '%s\n' "$output"
+      return 0
+    else
+      rc=$?
+    fi
+    printf '%s\n' "$output" >&2
+    if [[ "$1" != update || "$output" != *"Could not get lock /var/lib/apt/lists/lock"* || $attempt -ge 24 ]]; then
+      return "$rc"
+    fi
+    attempt=$((attempt + 1))
+    echo "Ожидаем освобождения списков пакетов ($attempt/24)..." >&3
+    sleep 5
+  done
+}
 # A stale Cloudflare entry can block APT before its signing key is refreshed.
 # Its original contents were saved above and the rollback restores them.
 rm -f -- /etc/apt/sources.list.d/cloudflare-client.list
-apt-get update -o Acquire::Retries=1 -o Acquire::https::Timeout=20
-apt-get install -y curl gpg
+warp_apt update
+warp_apt install -y curl gpg
 curl -fsSL --connect-timeout 10 --max-time 30 https://pkg.cloudflareclient.com/pubkey.gpg -o "$b/pubkey.gpg"
 gpg --batch --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg "$b/pubkey.gpg"
 chmod 644 /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
 printf 'deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ %s main\n' "$VERSION_CODENAME" > /etc/apt/sources.list.d/cloudflare-client.list
-apt-get update -o Acquire::Retries=1 -o Acquire::https::Timeout=20
-apt-get install -y cloudflare-warp
+warp_apt update
+warp_apt install -y cloudflare-warp
+echo "  ▸ Запуск WARP и проверка подключения..." >&3
 systemctl enable --now warp-svc
 # Новые версии клиента требуют регистрацию до смены режима.
 # Подключаемся только после настройки локального прокси.
@@ -434,6 +458,7 @@ install_node_speed() (
   fi
 )
 
+echo "  ▸ Настройка замера скорости..."
 if install_node_speed >> "$LOG_FILE" 2>&1; then
   echo 'Замер скорости: служба iperf3 запущена на 127.0.0.1:40003.'
 else
@@ -453,13 +478,15 @@ install_warp_control() {
 
 # Ошибка необязательного WARP не отменяет подключение рабочей ноды.
 if [ "${MD_NEXT_NODE_WARP:-1}" = "1" ]; then
-  printf "  ▸ Настройка бесплатного WARP на ноде... "
-  if configure_warp_node >> "$LOG_FILE" 2>&1; then
-    if ! install_warp_control >> "$LOG_FILE" 2>&1; then
-      echo "Не удалось настроить управление WARP; нода продолжает работать."
+  printf "  ▸ Настройка бесплатного WARP на ноде...\n"
+  if configure_warp_node 3>&1 >> "$LOG_FILE" 2>&1; then
+    echo "  ▸ Настройка управления WARP..."
+    if install_warp_control >> "$LOG_FILE" 2>&1; then
+      printf "[${GREEN}Готово${NC}]\n"
+      echo "WARP работает через локальный SOCKS5: 127.0.0.1:40000. Выберите эту ноду во вкладке WARP панели."
+    else
+      echo "Прокси WARP подключён, но управление не настроено. Подробности: $LOG_FILE."
     fi
-    printf "[${GREEN}Готово${NC}]\n"
-    echo "WARP работает через локальный SOCKS5: 127.0.0.1:40000. Выберите эту ноду во вкладке WARP панели."
   else
     printf "[${RED}Не настроен${NC}]\n"
     echo "Нода подключена и работает. WARP не настроен; подробности: $LOG_FILE."

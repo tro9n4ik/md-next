@@ -121,12 +121,20 @@ def _install():
               'routing': {'rules': [{'type': 'field', 'ip': ['::/0'], 'outboundTag': 'block-ipv6'}]},
               'outbounds': [{'tag': 'ipv4', 'protocol': 'freedom', 'settings': {'domainStrategy': 'UseIPv4'},
                              'streamSettings': {'sockopt': {'dialerProxy': 'warp-upstream'}}},
-                            {'tag': 'warp-upstream', 'protocol': 'socks', 'settings': {'servers': [{'address': '127.0.0.1', 'port': UPSTREAM_PORT}]}},
+                            {'tag': 'warp-upstream', 'protocol': 'socks', 'settings': {'address': '127.0.0.1', 'port': UPSTREAM_PORT}},
                             {'tag': 'block-ipv6', 'protocol': 'blackhole'}]}
     path = ROOT / 'ipv4.json'
     path.write_text(json.dumps(config))
     path.chmod(0o600)
-    command([binary, 'run', '-test', '-config', str(path)])
+    check = [binary, 'run', '-test', '-config', str(path)]
+    try:
+        command(check)
+    except RuntimeError:
+        # Старые версии Xray принимают только список серверов SOCKS.
+        upstream = config['outbounds'][1]
+        upstream['settings'] = {'servers': [upstream['settings']]}
+        path.write_text(json.dumps(config))
+        command(check)
     (ROOT / 'secret').write_text(secret)
     (ROOT / 'secret').chmod(0o600)
     destination = Path('/usr/local/lib/md-next-warp-control.py')

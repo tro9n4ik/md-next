@@ -13,6 +13,8 @@ type Event = { id: number; ts: string; level: string; category: string; message:
 const initial = { level: '', category: '', since: '', until: '', client_id: '', node_id: '' };
 const levels: Record<string, string> = { error: 'Ошибка', warning: 'Предупреждение', info: 'Информация' };
 const results: Record<string, string> = {
+  warp_off: 'Проверка показала, что WARP выключен', warp_timeout: 'Истекло время проверки WARP',
+  warp_probe_failed: 'Не удалось получить результат проверки WARP', warp_rotate_failed: 'Ошибка при переподключении WARP',
   google_region_ru: 'Google определяет регион как Россию', region_blocked: 'Gemini недоступен в этом регионе',
   unknown: 'Результат неизвестен', ok: 'Всё в порядке', failed: 'Сбой', online: 'В сети', offline: 'Нет связи',
 };

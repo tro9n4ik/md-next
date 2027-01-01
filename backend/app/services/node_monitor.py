@@ -87,9 +87,13 @@ async def warp_check(db, node):
             ipv4 = await db.get(Setting,'warp.ipv4_only')
             port = 40001 if ipv4 and ipv4.value=='false' else WarpService.DEFAULT_PORT
             trace = await WarpService.test_target(db, {'node_id':node.id, 'port':port})
-            return {'ok':trace['warp'] in ('on','plus'), 'country':trace['country'], 'ip':trace['ip']}
+            ok = trace['warp'] in ('on', 'plus')
+            return {'ok': ok, 'country': trace['country'], 'ip': trace['ip'],
+                    'status': 'ok' if ok else 'warp_off'}
+        except (TimeoutError, httpx.TimeoutException):
+            return {'ok': False, 'status': 'warp_timeout'}
         except Exception:
-            return {'ok':False}
+            return {'ok': False, 'status': 'warp_probe_failed'}
 
 
 def transition(state, ok):
@@ -247,14 +251,15 @@ async def recover_active_warp():
             await _save_state(db, node_id, state)
             try:
                 await WarpService.control_node(node, 'rotate', target['port'] == 40000, db=db)
-                result = await warp_check(db, node)
             except Exception:
-                result = {'ok': False}
+                result = {'ok': False, 'status': 'warp_rotate_failed'}
+            else:
+                result = await warp_check(db, node)
             await write(db, key, dict(at=int(time.time()), port=target['port'], failures=0, **result))
             await db.commit()
             log_event('info' if result['ok'] else 'warning', 'warp',
                       'WARP восстановлен' if result['ok'] else 'Не удалось подтвердить восстановление WARP',
-                      {'node_id': node_id, 'automatic': True})
+                      {'node_id': node_id, 'automatic': True, 'status': result.get('status')})
 
 
 async def warp_cycle():
