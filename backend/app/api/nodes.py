@@ -12,7 +12,7 @@ from collections import deque
 from typing import List, Optional, Literal
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import SecretStr, BaseModel, Field, field_validator, model_validator
 from app.services.input_validation import validate_host
 from app.services.node_transport import validate_reality_domain
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,7 +33,7 @@ from app.services.request_ip import request_ip
 
 router = APIRouter(prefix="/api/v1/nodes", tags=["Узлы"])
 logger = logging.getLogger(__name__)
-NodeTransport = Literal["xray", "mdnt"]
+NodeTransport = Literal["xray", "mdnt", "hysteria2"]
 
 NODE_REGISTRATION_WINDOW = 60
 NODE_REGISTRATION_IP_LIMIT = 20
@@ -100,10 +100,10 @@ class NodeRegister(BaseModel):
     token: str = Field(min_length=1, max_length=256)
     host: str = Field(min_length=1, max_length=253)
     port: int = Field(ge=1, le=65535)
-    protocol: Literal['trojan', 'vless'] = "trojan"
+    protocol: Literal['trojan', 'vless', 'hysteria'] = "trojan"
     transport: NodeTransport = "xray"
     control_protocol: Literal[1] | None = None
-    public_key: str | None = Field(default=None, pattern=r'^[A-Za-z0-9_-]{43}$')
+    public_key: str | None = Field(default=None, pattern=r'^(?:[A-Za-z0-9_-]{43}|[0-9a-f]{64})$')
     short_id: str = Field(default='', pattern=r'^(?:[0-9a-f]{2}){0,8}$')
     identity: UUID | None = None
     reality_server_name: str | None = None
@@ -115,9 +115,17 @@ class NodeRegister(BaseModel):
 
     @model_validator(mode='after')
     def secure_transport_fields(self):
+        if self.transport == "hysteria2" or self.protocol == "hysteria":
+            from ipaddress import IPv4Address
+            IPv4Address(self.host)
+            if (self.transport != "hysteria2" or self.protocol != "hysteria" or
+                    len(self.public_key or "") != 64 or not self.identity or self.short_id or
+                    self.control_protocol or self.reality_server_name):
+                raise ValueError("Для Hysteria 2 нужен отпечаток сертификата SHA-256 без параметров Reality")
+            return self
         if self.transport == "mdnt" and self.control_protocol != 1:
             raise ValueError("Для KedrLink необходим управляющий протокол версии 1")
-        if self.protocol == 'vless' and (not self.public_key or not self.identity):
+        if self.protocol == 'vless' and (len(self.public_key or "") != 43 or not self.identity):
             raise ValueError('Для VLESS Reality необходимы публичный ключ и UUID')
         if self.protocol == 'trojan' and (self.public_key or self.identity or self.short_id or self.reality_server_name):
             raise ValueError('Параметры Reality допустимы только для VLESS')
@@ -343,6 +351,7 @@ async def _delete_node(node_id, db, current_user):
 
     from app.services.subscription_routes import remove_node
     await remove_node(db, node_id)
+    await db.execute(delete(Setting).where(Setting.key == f"ops.channels.{node_id}"))
     await db.delete(node)
     await db.flush()
 
@@ -365,10 +374,19 @@ async def create_node_invite(
     db: AsyncSession = Depends(get_db),
     current_user = Depends(require_admin)
 ):
+    return await _issue_invite(data, db)
+
+async def _issue_invite(data, db, host=None):
     """
     Создать одноразовое приглашение для подключения новой ноды
     """
+    if data.transport == "hysteria2":
+        from app.services.node_uplink import get_uplink_port
+        if await get_uplink_port(db):
+            raise HTTPException(409, "Для Hysteria 2 отключите промежуточный WARP между панелью и узлами")
     plain_token = secrets.token_urlsafe(32)
+    if host:
+        plain_token = f"ssh:{host}:{plain_token}"
     token_hash = _hash_token(plain_token)
     now = datetime.datetime.now(datetime.timezone.utc)
     expires_at = now + datetime.timedelta(hours=max(1, data.ttl_hours))
@@ -559,12 +577,20 @@ async def _register_node(node_data, db):
         await db.rollback()
         raise HTTPException(status_code=409, detail="Транспорт ноды не совпадает с приглашением")
 
-    node_secret = str(node_data.identity) if node_data.protocol == "vless" else secrets.token_hex(16)
+    if invite.transport == "hysteria2":
+        from app.services.node_uplink import get_uplink_port
+        if await get_uplink_port(db):
+            await db.rollback()
+            raise HTTPException(409, "Промежуточный WARP несовместим с Hysteria 2")
+    node_secret = str(node_data.identity) if node_data.protocol in {"vless", "hysteria"} else secrets.token_hex(16)
 
     node_res = await db.execute(select(Node).where(Node.host == node_data.host))
     target_node = node_res.scalar_one_or_none()
-
+    if node_data.token.startswith("ssh:") and (target_node or node_data.token.split(":")[1] != node_data.host):
+        await db.rollback()
+        raise HTTPException(409, "IP узла отличается от выбранного VPS или уже зарегистрирован.")
     if target_node:
+        await db.execute(delete(Setting).where(Setting.key == f"ops.channels.{target_node.id}"))
         if invite.hosting_url is not None:
             target_node.hosting_url = invite.hosting_url
         target_node.is_active = True
@@ -647,9 +673,159 @@ async def _register_node(node_data, db):
     return response
 
 
+_ssh_jobs = {}
+_ssh_tasks = set()
+
+
+class InstallTarget(BaseModel):
+    host: str
+    port: int = Field(default=22, ge=1, le=65535)
+    name: str = Field(min_length=1, max_length=80)
+    fingerprint: str = Field(pattern=r"^SHA256:[A-Za-z0-9+/]{43}$")
+    transport: Literal["xray", "hysteria2"] = "hysteria2"
+    password: SecretStr = Field(min_length=1, max_length=512)
+
+
+async def _watch_install(conn, script, job, invite_id):
+    from app.db.database import AsyncSessionLocal
+    from app.services.node_ssh import install
+    job["stage"] = "Передача установщика"
+    try:
+        try:
+            code = await asyncio.to_thread(install, conn, script, job)
+        except Exception:
+            code = -1
+        async with AsyncSessionLocal() as db:
+            invite = await db.get(NodeInvite, invite_id)
+            if code == 0 and invite and invite.node_id:
+                job.update(stage="Узел зарегистрирован, установка завершена", success=True)
+            elif code == -1:
+                job["stage"] = "Потеряна связь. Проверьте systemctl status md-next-node-install на VPS."
+            else:
+                job["stage"] = "Не удалось подтвердить установку. Проверьте journalctl -u md-next-node-install на VPS."
+                await db.execute(update(NodeInvite).where(NodeInvite.id == invite_id, NodeInvite.used_at.is_(None)).values(revoked=True))
+                await db.commit()
+    except Exception:
+        job["stage"] = "Проверьте состояние установки на VPS и регистрацию в панели."
+    finally:
+        conn.close()
+        job["running"] = False
+
+
+@router.get("/ssh/status", dependencies=[Depends(require_admin)])
+async def install_status():
+    return list(_ssh_jobs.values())
+
+
+@router.post("/ssh/install", dependencies=[Depends(require_admin)], status_code=202)
+async def install_node(request: Request, db: AsyncSession = Depends(get_db)):
+    from app.api.migration import public_host
+    from app.services import node_ssh
+    from app.services.node_uplink import get_uplink_port
+    try:
+        data = InstallTarget.model_validate(await request.json())
+    except ValueError:
+        raise HTTPException(422, "Проверьте имя, IP, порт, пароль и отпечаток SSH.") from None
+    host = public_host(data.host)
+    if ":" in host or not data.name.strip():
+        raise HTTPException(400, "Укажите имя и публичный IPv4 узла.")
+    if not os.getenv("PANEL_PUBLIC_URL", "").startswith("https://"):
+        raise HTTPException(409, "Настройте публичный HTTPS-адрес панели.")
+    if data.transport == "hysteria2" and await get_uplink_port(db):
+        raise HTTPException(409, "Промежуточный WARP несовместим с Hysteria 2.")
+    if await db.scalar(select(Node.id).where(Node.host == host)):
+        raise HTTPException(409, "Этот адрес уже зарегистрирован в панели.")
+    if any(v["running"] for v in _ssh_jobs.values()):
+        raise HTTPException(409, "Дождитесь окончания текущей установки.")
+    job = dict(host=host, name=data.name.strip(), running=True, stage="Проверка SSH")
+    _ssh_jobs.clear()
+    _ssh_jobs[host] = job
+    conn = None
+    task = None
+    invite = None
+    try:
+        conn = await asyncio.to_thread(node_ssh.connect, host, data.port, data.fingerprint, data.password)
+        invite = await _issue_invite(NodeInviteCreate(name=job["name"], ttl_hours=1, transport=data.transport), db, host)
+        script = await join_node_script(invite.token, request, db)
+        task = asyncio.create_task(_watch_install(conn, script.body, job, invite.id))
+        _ssh_tasks.add(task)
+        task.add_done_callback(_ssh_tasks.discard)
+        return job
+    except node_ssh.InstallError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(502, "Не удалось подключиться или подготовить установщик.") from None
+    finally:
+        if task is None:
+            _ssh_jobs.pop(host, None)
+            if conn:
+                conn.close()
+            if invite:
+                await db.rollback()
+                await revoke_node_invite(invite.id, db)
+
+
 @router.get("/{node_id}", response_model=NodeAdminResponse | NodePublicResponse)
 async def read_node(node_id: int, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     node = await db.get(Node, node_id)
     if node is None:
         raise HTTPException(404, detail="Нода не найдена")
     return node_response(node, user)
+
+class ChannelChange(BaseModel):
+    target: Literal["xray", "hysteria2", "awg"]
+    pin: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    automatic: bool = False
+
+
+@router.get("/{node_id}/channel", dependencies=[Depends(require_admin)])
+async def channel_status(node_id: int, db: AsyncSession = Depends(get_db)):
+    from ipaddress import IPv4Address
+    from pathlib import Path
+    from app.services.node_channel import channels
+    node = await db.get(Node, node_id)
+    if not node or node.protocol not in ("vless", "hysteria", "awg-vless") or node.transport == "mdnt":
+        raise HTTPException(409, "Смена канала недоступна")
+    state = await channels(db, node)
+    script = ""
+    awg = {}
+    if "xray" in state:
+        try:
+            host = str(IPv4Address(node.host))
+        except ValueError:
+            raise HTTPException(409, "Для Hysteria 2 нужен IPv4 узла")
+        path = Path(__file__).resolve().parents[3] / "scripts/add-node-hysteria.sh"
+        script = path.read_text(encoding="utf-8").replace("__NODE_IP__", host)
+        if 1 <= node_id <= 16383:
+            from app.services.node_transport import awg_peer
+            remote = awg_peer(node_id)
+            local = str(IPv4Address(remote) - 1)
+            folder = path.parent
+            installer = (folder / "install.sh").read_text(encoding="utf-8")
+            tools = installer[installer.index("install_awg_tools() {"):installer.index("install_awg() {")]
+            template = ((folder / "add-node-awg.sh").read_text(encoding="utf-8")
+                        .replace("__TOOLS__", tools)
+                        .replace("__GO__", (folder / "install-awg-userspace.sh").read_text(encoding="utf-8"))
+                        .replace("__ID__", str(node_id)))
+            port = 41000 + node_id
+            awg = {
+                "port": port,
+                "panel": template.replace("__LOCAL__", local).replace("__REMOTE__", remote)
+                    .replace("__LISTEN__", "").replace("__ENDPOINT__", f"Endpoint = {host}:{port}\nPersistentKeepalive = 25"),
+                "node": template.replace("__LOCAL__", remote).replace("__REMOTE__", local)
+                    .replace("__LISTEN__", f"ListenPort = {port}").replace("__ENDPOINT__", ""),
+            }
+    return dict(active=node.transport, automatic=state.get("auto", False), script=script, awg=awg,
+                reserve=state.get("reserve"), available=[key for key in ("xray", "hysteria2", "awg") if key in state])
+
+
+@router.post("/{node_id}/channel", dependencies=[Depends(require_admin)])
+async def change_channel(node_id: int, data: ChannelChange, db: AsyncSession = Depends(get_db)):
+    from app.services.node_channel import switch
+    try:
+        changed = await switch(db, node_id, data.target, data.pin, data.automatic)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"changed": changed}

@@ -50,7 +50,7 @@ async def close_servers(servers, connections) -> None:
 
 def node_config(config: dict, node_id: int, port: int) -> dict:
     outbound = copy.deepcopy(next((item for item in config.get("outbounds", []) if item.get("tag") == f"node-{node_id}"), None))
-    if not outbound or outbound.get("protocol") not in {"trojan", "vless"}:
+    if not outbound or outbound.get("protocol") not in {"trojan", "vless", "hysteria"}:
         raise RuntimeError("Нода отсутствует в действующей конфигурации Xray")
     sockopt = outbound.get("streamSettings", {}).get("sockopt", {})
     # Регистрация не должна зависеть от WARP, который сейчас подготавливается.

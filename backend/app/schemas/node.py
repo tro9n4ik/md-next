@@ -44,7 +44,7 @@ class NodePublicResponse(BaseModel):
 
 class NodeAdminResponse(NodePublicResponse):
     hosting_url: str | None = None
-    transport: Literal["xray", "mdnt"] = "xray"
+    transport: Literal["xray", "mdnt", "hysteria2", "awg"] = "xray"
     host: str
     port: int
     protocol: str

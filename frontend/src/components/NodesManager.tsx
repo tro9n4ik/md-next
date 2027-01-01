@@ -23,6 +23,7 @@ interface NodeData {
   host?: string | null;
   port?: number | null;
   protocol?: string | null;
+  transport?: string;
   is_active: boolean;
   is_enabled: boolean;
   status: string;
@@ -130,12 +131,186 @@ function PublicNodes() {
   </div>;
 }
 
+type SshJob = {host:string; name:string; running:boolean; stage:string; success?:boolean; warning?:string};
+
+function SshInstall() {
+  const cache = useQueryClient();
+  const [host,setHost] = useState('');
+  const [port,setPort] = useState('22');
+  const [name,setName] = useState('');
+  const [transport,setTransport] = useState('hysteria2');
+  const [started,setStarted] = useState(false);
+  const target = {host:host.trim(),port:Number(port)};
+  const key = useQuery({
+    queryKey:['node-ssh-key',target],
+    enabled:/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(target.host) && target.port > 0 && target.port <= 65535,
+    retry:false, refetchOnWindowFocus:false,
+    queryFn:async ({signal})=>{
+      const r=await apiFetch('/api/v1/migration/fingerprint',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(target),signal});
+      if(!r.ok) throw new Error('Проверьте публичный IPv4 и порт SSH.');
+      return (await r.json()).fingerprint as string;
+    },
+  });
+  const status=useQuery({
+    queryKey:['node-ssh-status'],
+    queryFn:async ()=>{
+      const r=await apiFetch('/api/v1/nodes/ssh/status',{cache:'no-store'});
+      if(!r.ok) throw new Error('Статус установки недоступен');
+      return await r.json() as SshJob[];
+    },
+    refetchInterval:q=>q.state.data?.[0]?.running ? 2500 : false,
+  });
+  const job=status.data?.[0];
+  useEffect(()=>{
+    if(job && !job.running) {
+      void cache.invalidateQueries({queryKey:['nodes']});
+      void cache.invalidateQueries({queryKey:['nodeInvites']});
+    }
+  },[cache,job]);
+  const start=useMutation({
+    mutationFn:async (form:HTMLFormElement)=>{
+      const field=form.elements.namedItem('password') as HTMLInputElement;
+      const body=JSON.stringify({...target,name:name.trim(),transport,fingerprint:key.data,password:field.value});
+      field.value='';
+      const res=await apiFetch('/api/v1/nodes/ssh/install',{method:'POST',headers:{'Content-Type':'application/json'},body});
+      if(!res.ok){
+        const detail=(await res.json().catch(()=>({}))).detail;
+        throw new Error(typeof detail==='string'?detail:'Не удалось запустить установку. Проверьте данные сервера.');
+      }
+      return await res.json() as SshJob;
+    },
+    onSuccess:data=>{cache.setQueryData(['node-ssh-status'],[data]);setStarted(true);},
+  });
+  const input="mt-1 w-full rounded-lg border p-3";
+  return <div className="space-y-4 text-sm">
+    {status.isError && <p role="alert">{status.error.message}</p>}
+    {job && <div role="status" className="rounded-xl border p-4"><strong>{job.name} · {job.host}</strong><p>{job.stage}</p>{job.warning && <p>{job.warning}</p>}
+      {job.running && <p>После запуска службы окно можно закрыть.</p>}
+      {started && !job.running && <button className="ui-button ui-button-secondary" onClick={()=>setStarted(false)}>Добавить другой узел</button>}
+    </div>}
+    {!job?.running && !started && <form className="space-y-4" onSubmit={e=>{e.preventDefault();start.mutate(e.currentTarget);}}>
+      <p>Нужен чистый VPS с Ubuntu или Debian. Панель установит Xray и зарегистрирует узел. При автоматическом выборе маршрута он может принять трафик.</p>
+      <label className="block">Название узла<input className={input} required maxLength={80} value={name} onChange={e=>setName(e.target.value)}/></label>
+      <label className="block">IPv4 сервера<input className={input} required value={host} onChange={e=>setHost(e.target.value.trim())}/></label>
+      <label className="block">Пароль root<input className={input} type="password" required name="password" autoComplete="new-password" maxLength={512}/></label>
+      <details><summary>Параметры подключения</summary>
+        <label className="block">Порт SSH<input type="number" min={1} max={65535} className={input} value={port} onChange={e=>setPort(e.target.value)} required/></label>
+        <label className="block">Транспорт<select className={input} value={transport} onChange={e=>setTransport(e.target.value)}><option value="hysteria2">Hysteria 2 · UDP 443</option><option value="xray">VLESS Reality · TCP 443</option></select></label>
+      </details>
+      <p>Откройте {transport==='hysteria2'?'UDP':'TCP'} 443 у провайдера.</p>
+      {key.isFetching && <p>Получаем ключ SSH…</p>}
+      {key.isError && <button type="button" onClick={()=>void key.refetch()}>{key.error.message} Повторить</button>}
+      {key.data && <div className="space-y-2"><code className="block break-all">{key.data}</code><label><input key={target.host+port+key.data} required type="checkbox"/> Я сверил отпечаток SSH с консолью VPS или данными провайдера</label></div>}
+      {start.isError && <p role="alert">{start.error.message}</p>}
+      <button className="ui-button ui-button-primary w-full" disabled={!key.data || key.isFetching || key.isError || start.isPending || !name.trim()}>{start.isPending?'Подключаемся…':'Установить узел'}</button>
+    </form>}
+  </div>;
+}
+
+function AwgSetup({ scripts }: { scripts: {panel:string; node:string; port:number} }) {
+  const [panel, setPanel] = useState('');
+  const [remote, setRemote] = useState('');
+  const [message, setMessage] = useState('');
+  const valid = (value:string) => /^[A-Za-z0-9+/]{43}=$/.test(value);
+  async function copy(script:string, key:string, step:number) {
+    if (step !== 1 && !valid(key)) return;
+    try {
+      await navigator.clipboard.writeText("bash <<'MDNEXT_AWG'\n" + script.replace('__KEY__',key) + "\nMDNEXT_AWG");
+      setMessage('Скопирована команда для шага ' + step);
+    } catch { setMessage('Разрешите доступ к буферу обмена'); }
+  }
+  return <details>
+    <summary className="cursor-pointer">Подготовить туннель AmneziaWG</summary>
+    <div className="space-y-3 py-3">
+      <p>Откройте UDP {scripts.port} на узле. Выполняйте команды от root по порядку. Вставляйте только открытые ключи из вывода команд.</p>
+      <button type="button" className="ui-button ui-button-secondary" onClick={()=>copy(scripts.panel,'',1)}>1. Скопировать команду для панели</button>
+      <label className="block">Открытый ключ панели<input className="w-full rounded-lg border p-2" value={panel} onChange={e=>setPanel(e.target.value.trim())}/></label>
+      <button type="button" disabled={!valid(panel)} className="ui-button ui-button-secondary" onClick={()=>copy(scripts.node,panel,2)}>2. Скопировать команду для узла</button>
+      <label className="block">Открытый ключ узла<input className="w-full rounded-lg border p-2" value={remote} onChange={e=>setRemote(e.target.value.trim())}/></label>
+      <button type="button" disabled={!valid(remote) || !valid(panel) || remote === panel} className="ui-button ui-button-secondary" onClick={()=>copy(scripts.panel,remote,3)}>3. Завершить настройку на панели · копировать</button>
+      <p role="status">{message}</p>
+    </div>
+  </details>;
+}
+
+function NodeChannel({ node }: { node: NodeData }) {
+  const cache = useQueryClient();
+  const confirm = useConfirm();
+  const [choice, setChoice] = useState('');
+  const [pin, setPin] = useState('');
+  const [copy, setCopy] = useState('');
+  const url = `/api/v1/nodes/${node.id}/channel`;
+  const status = useQuery({
+    queryKey: ['node-channel', node.id, node.protocol],
+    queryFn: async () => {
+      const response = await apiFetch(url);
+      if (!response.ok) throw new Error('Не удалось получить параметры канала');
+      return await response.json() as { active: string; reserve?: string; available: string[]; automatic: boolean; script: string; awg: {panel:string; node:string; port:number} };
+    },
+  });
+  const change = useMutation({
+    mutationFn: async (data: { target: string; automatic: boolean; pin?: string }) => {
+      const res = await apiFetch(url, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) });
+      if (!res.ok) {
+        const error = await res.json().catch(() => null);
+        throw new Error(typeof error?.detail === 'string' ? error.detail : 'Не удалось изменить канал');
+      }
+    },
+    onSuccess: async () => {
+      setChoice(''); setPin('');
+      await Promise.all([cache.invalidateQueries({queryKey:['nodes']}), cache.invalidateQueries({queryKey:['node-channel',node.id]})]);
+    },
+  });
+  const info = status.data;
+  if (status.isError) return <p role="alert">{status.error.message}</p>;
+  if (!info) return <p>Проверяем каналы…</p>;
+  const labels: Record<string,string> = {xray:'VLESS Reality',hysteria2:'Hysteria 2',awg:'VLESS через AmneziaWG'};
+  const options = Object.keys(labels).filter(key => key !== info.active && (key !== 'awg' || node.id <= 16383));
+  const target = options.includes(choice) ? choice : options[0];
+  const label = labels[target];
+  const setup = target === 'hysteria2' && !info.available.includes(target);
+  if (!info.script) return <p>Подключён только канал Hysteria 2.</p>;
+  const peer = 4 * node.id + 2;
+  return <fieldset disabled={change.isPending} className="space-y-3 my-4 text-sm">
+    <legend className="font-semibold">Канал связи с узлом</legend>
+    <p>Сейчас используется {labels[info.active]}</p>
+    <select aria-label="Новый канал" className="w-full rounded-lg border p-2" value={target} onChange={e=>setChoice(e.target.value)}>
+      {options.map(key=><option key={key} value={key}>{labels[key]}</option>)}
+    </select>
+    {target === 'awg' && <p>Требуется настроенный туннель mdlink{node.id} на панели. Адрес узла внутри AWG — 10.243.{Math.floor(peer / 256)}.{peer % 256}. Вход Reality должен принимать подключения через туннель.</p>}
+    {target === 'awg' && info.awg?.panel && <AwgSetup scripts={info.awg}/>}
+    {setup && <>
+      <p>Откройте UDP 443. Выполните команду от root на узле {node.host}. Прежний вход Reality останется включённым.</p>
+      <button className="ui-button ui-button-secondary" onClick={async () => {
+        try {
+          await navigator.clipboard.writeText("bash <<'MDNEXT_HY2'\n" + info.script + "\nMDNEXT_HY2");
+          setCopy('Команда скопирована');
+        } catch { setCopy('Разрешите доступ к буферу обмена'); }
+      }}>Скопировать команду</button>
+      <span role="status">{copy}</span>
+      <label className="block">Отпечаток SHA-256 из консоли узла
+        <input className="mt-2 w-full rounded-lg border p-3" value={pin} onChange={e=>setPin(e.target.value.trim().toLowerCase())} maxLength={64}/>
+      </label>
+    </>}
+    {info.reserve && <label className="flex items-center gap-2"><input type="checkbox" checked={info.automatic}
+      onChange={e=>change.mutate({target:info.active,automatic:e.target.checked})}/>При сбое переключаться на {labels[info.reserve]}</label>}
+    <button className="ui-button ui-button-primary" disabled={setup && !/^[a-f0-9]{64}$/.test(pin)}
+      onClick={async () => {
+        if (await confirm({title: 'Переключить на ' + label + '?', description:'Сначала панель проверит выход. При смене канала возможен краткий обрыв подключений.',confirmText:'Проверить и переключить'}))
+          change.mutate({target,automatic:info.automatic,pin:setup ? pin : undefined});
+      }}>{change.isPending ? 'Применяем…' : 'Перейти на ' + label}</button>
+    {change.isError && <p role="alert">{change.error.message}</p>}
+  </fieldset>;
+}
+
 const AdminNodesManager: React.FC = () => {
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState('');
+  const [sshMode,setSshMode] = useState(true);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [transport, setTransport] = useState<'xray' | 'hysteria2'>('xray');
   const [inviteName, setFormInviteName] = useState('Новый узел');
   const [hostingUrl, setHostingUrl] = useState('');
   const [hostingNode, setHostingNode] = useState<NodeData | null>(null);
@@ -263,7 +438,7 @@ const AdminNodesManager: React.FC = () => {
   });
 
   const createInviteMutation = useMutation({
-    mutationFn: async (payload: { name: string; ttl_hours: number; hosting_url: string }) => {
+    mutationFn: async (payload: { name: string; ttl_hours: number; hosting_url: string; transport: typeof transport }) => {
       const res = await apiFetch('/api/v1/nodes/invites', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -348,8 +523,10 @@ const AdminNodesManager: React.FC = () => {
 
   const handleCloseModal = () => {
     setCopied(false); setCopyError(''); createInviteMutation.reset();
+    setSshMode(true);
     setCreateModalOpen(false);
     setGeneratedInvite(null);
+    setTransport('xray');
     setFormInviteName('Новый узел');
     setHostingUrl('');
     setFormTtlHours(24);
@@ -376,7 +553,7 @@ const AdminNodesManager: React.FC = () => {
     .sort((a,b)=>a.priority-b.priority || a.id-b.id);
   const activeInvites = invites.filter(invite => !invite.revoked && !invite.used_at && Date.parse(invite.expires_at) > now);
   const history = invites.filter(invite => invite.revoked || invite.used_at || Date.parse(invite.expires_at) <= now);
-  const draftInvite = !generatedInvite && (inviteName !== 'Новый узел' || ttlHours !== 24 || hostingUrl.trim() !== '');
+  const draftInvite = !generatedInvite && (transport !== 'xray' || inviteName !== 'Новый узел' || ttlHours !== 24 || hostingUrl.trim() !== '');
   const closeInvite = async () => { if (!draftInvite || await confirm({ title: 'Закрыть приглашение?', description: 'Приглашение не будет создано. Заполненные параметры будут потеряны.', confirmText: 'Закрыть форму', cancelText: 'Продолжить заполнение', tone: 'warning' })) handleCloseModal(); };
 
   return <div className="nodes-workspace">
@@ -502,7 +679,7 @@ const AdminNodesManager: React.FC = () => {
             </span>
           </div>
           <div className="node-transport">
-            <span>Протокол <b>{node.protocol?.toUpperCase() || '—'}</b></span>
+            <span>Протокол <b>{node.protocol === 'hysteria' ? 'Hysteria 2' : node.protocol === 'awg-vless' ? 'VLESS через AWG' : node.protocol?.toUpperCase() || '—'}</b></span>
             <span>Пинг сейчас <b>{node.ping_ms != null ? node.ping_ms+' мс' : '—'}</b></span>
           </div>
           <ChannelLoad id={node.id} capacity={overview.data?.policy.capacity[node.id]}
@@ -518,6 +695,7 @@ const AdminNodesManager: React.FC = () => {
             <dl><div className="panel-pair"><dt>Порт</dt><dd>{node.port}</dd></div>
           <div className="panel-pair"><dt>WARP</dt><dd>{info?.warp ? info.warp.ok ? 'Работает' : 'Ошибка проверки' : 'Нет проверки'}</dd></div>
             </dl>
+            {node.is_enabled && node.transport !== 'mdnt' && ['vless','hysteria','awg-vless'].includes(node.protocol || '') && <NodeChannel key={node.id} node={node}/>}
         <div className="mt-2 flex items-center gap-2">{node.hosting_url && !hostingLink && <span className="text-xs text-neutral-600">{node.hosting_url}</span>}{hostingLink && <a href={hostingLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-emerald-700 hover:underline"><ExternalLink size={12} />Хостер</a>}<button type="button" aria-label={`Изменить хостера: ${node.name}`} className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:underline" onClick={() => { hostingMutation.reset(); setConfigId(undefined); setHostingNode(node); setHostingDraft(node.hosting_url || ''); }}><Pencil size={12} />{node.hosting_url ? 'Изменить' : 'Указать хостера'}</button></div>
         <div className="node-controls"><span className="mr-1 text-xs text-neutral-500"><span className="sr-only">Приоритет </span>#{node.priority + 1}</span>
           <button aria-label={`Поднять приоритет: ${node.name}`} disabled={index === 0 || reorderMutation.isPending} onClick={() => { const ids = nodes.map(item => item.id); [ids[index - 1], ids[index]] = [ids[index], ids[index - 1]]; reorderMutation.mutate(ids); }} className="ui-button ui-button-secondary !min-h-9 !p-2"><ArrowUp size={16} /></button>
@@ -573,9 +751,19 @@ const AdminNodesManager: React.FC = () => {
     </Drawer>}
 
     {createModalOpen && <Drawer title={generatedInvite ? "Установка ноды" : "Добавить узел"} busy={createInviteMutation.isPending} dirty={draftInvite} onClose={closeInvite}>
-      {!generatedInvite ? <form className="space-y-4" onSubmit={event => { event.preventDefault(); createInviteMutation.mutate({name: inviteName, ttl_hours: ttlHours, hosting_url: hostingUrl}); }}>
+      {!generatedInvite && <div className="mb-4 flex gap-2">{[true,false].map(auto=><button key={String(auto)} aria-pressed={sshMode===auto} className={'ui-button '+(sshMode===auto?'ui-button-primary':'ui-button-secondary')} onClick={()=>setSshMode(auto)}>{auto?'Установка по SSH':'Команда вручную'}</button>)}</div>}
+      {sshMode && !generatedInvite ? <SshInstall/> : !generatedInvite ? <form className="space-y-4" onSubmit={event => { event.preventDefault(); createInviteMutation.mutate({name: inviteName, ttl_hours: ttlHours, hosting_url: hostingUrl, transport}); }}>
         <p className="text-sm text-neutral-500">Создайте одноразовую команду и выполните её на сервере новой ноды.</p>
-        <fieldset disabled={createInviteMutation.isPending} className="space-y-4"><label className="block text-sm font-medium">Название будущего узла<input required type="text" value={inviteName} onChange={event => setFormInviteName(event.target.value)} className="mt-2 w-full rounded-lg border p-3" /></label><label className="block text-sm font-medium">Хостер <span className="font-normal text-neutral-400">· необязательно</span><input type="text" maxLength={2048} value={hostingUrl} onChange={event => setHostingUrl(event.target.value)} placeholder="Название хостера или ссылка" className="mt-2 w-full rounded-lg border p-3" /><span className="mt-2 block text-xs font-normal text-neutral-500">Название или ссылка на личный кабинет. Не указывайте пароль.</span></label><label className="block text-sm font-medium">Срок действия токена<select className="mt-2 w-full rounded-lg border p-3" value={ttlHours} onChange={event => setFormTtlHours(Number(event.target.value))}><option value={1}>1 час</option><option value={24}>24 часа (1 день)</option><option value={168}>7 дней</option></select></label></fieldset>
+        <fieldset disabled={createInviteMutation.isPending} className="space-y-4">
+          <label className="block text-sm font-medium">Связь панели с узлом
+            <select className="mt-2 w-full rounded-lg border p-3" value={transport}
+              onChange={event => setTransport(event.target.value === 'hysteria2' ? 'hysteria2' : 'xray')}>
+              <option value="xray">VLESS Reality · TCP 443</option>
+              <option value="hysteria2">Hysteria 2 · UDP 443</option>
+            </select>
+          </label>
+          {transport === 'hysteria2' && <p className="text-sm">Откройте UDP 443 на новом узле. Установщик создаст сертификат для IPv4 и передаст его отпечаток панели. Нужен прямой канал без промежуточного WARP.</p>}
+          <label className="block text-sm font-medium">Название будущего узла<input required type="text" value={inviteName} onChange={event => setFormInviteName(event.target.value)} className="mt-2 w-full rounded-lg border p-3" /></label><label className="block text-sm font-medium">Хостер <span className="font-normal text-neutral-400">· необязательно</span><input type="text" maxLength={2048} value={hostingUrl} onChange={event => setHostingUrl(event.target.value)} placeholder="Название хостера или ссылка" className="mt-2 w-full rounded-lg border p-3" /><span className="mt-2 block text-xs font-normal text-neutral-500">Название или ссылка на личный кабинет. Не указывайте пароль.</span></label><label className="block text-sm font-medium">Срок действия токена<select className="mt-2 w-full rounded-lg border p-3" value={ttlHours} onChange={event => setFormTtlHours(Number(event.target.value))}><option value={1}>1 час</option><option value={24}>24 часа (1 день)</option><option value={168}>7 дней</option></select></label></fieldset>
         {createInviteMutation.isError && <p role="alert" className="text-sm text-red-700">{createInviteMutation.error.message}</p>}
         <button className="ui-button ui-button-primary w-full" disabled={createInviteMutation.isPending}>{createInviteMutation.isPending ? 'Создаём…' : 'Сгенерировать одноразовую команду'}</button>
       </form> : <div className="space-y-4">

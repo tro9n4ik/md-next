@@ -250,7 +250,7 @@ EOF
   systemctl daemon-reload
 }
 
-install_awg() {
+install_awg_tools() {
   if [ ! -r /etc/os-release ]; then
     echo "Не удалось определить дистрибутив Linux для установки AmneziaWG." >&2
     return 1
@@ -288,6 +288,10 @@ EOF
     return 1
   fi
 
+}
+
+install_awg() {
+  install_awg_tools || return 1
   python3 "$(dirname "${BASH_SOURCE[0]}")/install-awg-runtime.py" || return 1
 }
 

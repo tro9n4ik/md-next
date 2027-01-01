@@ -139,6 +139,13 @@ async def set_enabled(db, enabled: bool) -> dict:
     async with _setup_lock, _route_lock:
         previous = await settings(db)
         if enabled:
+            from app.models.node import Node
+            from app.services.node_monitor import read
+            for node_id in (await db.scalars(select(Node.id).where(Node.is_enabled.is_(True)))).all():
+                if (await read(db, f"channels.{node_id}", {})).get("auto"):
+                    raise ValueError("Отключите автоматический резерв Hysteria 2 на узлах")
+            if await db.scalar(select(Node.id).where(Node.protocol.in_(("hysteria","awg-vless")), Node.is_enabled.is_(True)).limit(1)):
+                raise ValueError("Промежуточный WARP несовместим с узлами Hysteria 2 или AWG")
             try:
                 job = await runtime_request("status")
             except (OSError, RuntimeError, ValueError):

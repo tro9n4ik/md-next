@@ -20,7 +20,7 @@ TRANSPORT_INJECTED="__TRANSPORT__"
 if [ "$TRANSPORT_INJECTED" = "__TRANSPORT__" ]; then
     TRANSPORT_INJECTED="xray"
 fi
-if [ "$TRANSPORT_INJECTED" != "xray" ] && [ "$TRANSPORT_INJECTED" != "mdnt" ]; then
+if [ "$TRANSPORT_INJECTED" != "xray" ] && [ "$TRANSPORT_INJECTED" != "mdnt" ] && [ "$TRANSPORT_INJECTED" != "hysteria2" ]; then
     echo 'Неизвестный управляющий канал. Установка не начата.' >&2
     exit 1
 fi
@@ -43,10 +43,13 @@ if [ -z "$PANEL_URL" ] || [ -z "$TOKEN" ]; then
 fi
 
 NODE_PORT=443
+NODE_PROTOCOL=vless
+export NODE_PROTOCOL
+TLS_DIR=""
 CONTROL_PROTOCOL=null
 if [ "$TRANSPORT_INJECTED" = "mdnt" ]; then CONTROL_PROTOCOL=1; fi
 KEDRLINK_BUILD_DIR=""
-trap 'if [ -n "$KEDRLINK_BUILD_DIR" ]; then rm -rf -- "$KEDRLINK_BUILD_DIR"; fi' EXIT
+trap 'if [ -n "$TLS_DIR" ]; then rm -f -- "$TLS_DIR/key" "$TLS_DIR/cert"; rmdir "$TLS_DIR" || true; fi; if [ -n "$KEDRLINK_BUILD_DIR" ]; then rm -rf -- "$KEDRLINK_BUILD_DIR"; fi' EXIT
 
 echo "================================================="
 echo "        Подключение ноды MD-Next                 "
@@ -97,11 +100,11 @@ prepare_node_dependencies() {
     apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 \
       -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update || return 1
     apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 \
-      install -y --no-install-recommends ca-certificates curl unzip python3 || return 1
+      install -y --no-install-recommends ca-certificates curl unzip python3 openssl || return 1
   elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y ca-certificates curl unzip python3 || return 1
+    dnf install -y ca-certificates curl unzip python3 openssl || return 1
   elif command -v yum >/dev/null 2>&1; then
-    yum install -y ca-certificates curl unzip python3 || return 1
+    yum install -y ca-certificates curl unzip python3 openssl || return 1
   else
     echo 'Неизвестный пакетный менеджер. Установите ca-certificates, curl и unzip вручную.'
     return 1
@@ -148,10 +151,28 @@ PY
   export NODE_PRIVATE_KEY NODE_PUBLIC_KEY NODE_IDENTITY NODE_SHORT_ID
 }
 
+prepare_hysteria_node() {
+  [[ "$PANEL_URL" == https://* ]] || { echo "Для регистрации Hysteria 2 требуется HTTPS панели."; return 1; }
+  NODE_PROTOCOL=hysteria
+  NODE_SERVER_NAME=""
+  NODE_SHORT_ID=""
+  NODE_IDENTITY=$(python3 -c 'import uuid; print(uuid.uuid4())') || return 1
+  PUBLIC_IP=$(curl -4fsS --connect-timeout 10 --max-time 20 https://api.ipify.org) || return 1
+  python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$PUBLIC_IP" || return 1
+  TLS_DIR=$(mktemp -d) || return 1
+  export TLS_DIR
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+    -subj "/CN=$PUBLIC_IP" -addext "subjectAltName=IP:$PUBLIC_IP" \
+    -keyout "$TLS_DIR/key" -out "$TLS_DIR/cert" || return 1
+  NODE_PUBLIC_KEY=$(python3 -c 'import hashlib,ssl,sys;print(hashlib.sha256(ssl.PEM_cert_to_DER_cert(open(sys.argv[1]).read())).hexdigest())' "$TLS_DIR/cert") || return 1
+}
+
 register_node() {
   local node_server_name_json registration_result registration_status
   node_server_name_json=$(python3 -c 'import json,os; print(json.dumps(os.getenv("NODE_SERVER_NAME") or None))') || return 1
-  PUBLIC_IP=$(curl -fsS --connect-timeout 10 --max-time 20 https://api.ipify.org) || return 1
+  if [ "$NODE_PROTOCOL" = vless ]; then
+    PUBLIC_IP=$(curl -fsS --connect-timeout 10 --max-time 20 https://api.ipify.org) || return 1
+  fi
   SECURE_PANEL_URL=$(echo "$PANEL_URL" | sed 's|^http://|https://|')
 
   registration_result=$(curl -sS --connect-timeout 15 --max-time 120 -w '\n%{http_code}' -X POST "$SECURE_PANEL_URL/api/v1/nodes/register" \
@@ -160,7 +181,7 @@ register_node() {
              \"token\": \"$TOKEN\",
              \"host\": \"$PUBLIC_IP\",
              \"port\": $NODE_PORT,
-             \"protocol\": \"vless\",
+             \"protocol\": \"$NODE_PROTOCOL\",
              \"transport\": \"$TRANSPORT_INJECTED\",
              \"control_protocol\": $CONTROL_PROTOCOL,
              \"public_key\": \"$NODE_PUBLIC_KEY\",
@@ -223,14 +244,30 @@ configure_xray_node() {
   export NODE_PORT NODE_SECRET NODE_SERVER_NAME
   if ! python3 - "$temporary" <<'PY'
 import json, os, sys
-config = {
-    "inbounds": [{
+if os.getenv("NODE_PROTOCOL") == "hysteria":
+    from pathlib import Path
+    tls = Path(os.environ["TLS_DIR"])
+    inbound = {
+        "port": int(os.environ["NODE_PORT"]), "protocol": "hysteria", "settings": {"version": 2},
+        "streamSettings": {
+            "network": "hysteria", "security": "tls",
+            "hysteriaSettings": {"version": 2, "auth": os.environ["NODE_SECRET"]},
+            "tlsSettings": {"certificates": [{
+                "certificate": (tls / "cert").read_text().splitlines(),
+                "key": (tls / "key").read_text().splitlines(),
+            }]},
+        },
+    }
+else:
+    inbound = {
         "port": int(os.environ["NODE_PORT"]), "protocol": "vless",
         "settings": {"clients": [{"id": os.environ["NODE_SECRET"], "flow": "xtls-rprx-vision"}], "decryption": "none"},
         "streamSettings": {"network": "tcp", "security": "reality",
                            "realitySettings": {"target": os.environ["NODE_SERVER_NAME"] + ":443", "serverNames": [os.environ["NODE_SERVER_NAME"]],
                                                "privateKey": os.environ["NODE_PRIVATE_KEY"], "shortIds": [os.environ["NODE_SHORT_ID"]]}},
-    }],
+    }
+config = {
+    "inbounds": [inbound],
     "outbounds": [{"protocol": "freedom", "streamSettings": {"sockopt": {"domainStrategy": "UseIPv4"}}, "settings": {
         "finalRules": [{"action": "allow", "network": "tcp", "ip": ["127.0.0.1/32"], "port": "40000-40003"}]
     }}],
@@ -257,7 +294,7 @@ PY
 
 verify_and_start_xray() {
   xray run -test -format json -config /usr/local/etc/xray/config.json
-  systemctl restart xray
+  systemctl restart xray || return 1
   systemctl enable xray
 }
 
@@ -375,7 +412,7 @@ prepare_kedrlink() {
 }
 
 install_kedrlink() {
-  if [ "$TRANSPORT_INJECTED" = "xray" ]; then
+  if [ "$TRANSPORT_INJECTED" != "mdnt" ]; then
     # Only an explicit standard invitation switches this particular node back.
     if systemctl cat kedrlink-agent.service >/dev/null 2>&1; then
       systemctl disable --now kedrlink-agent.service || return 1
@@ -439,9 +476,13 @@ if [ "$TRANSPORT_INJECTED" = "mdnt" ]; then
   run_step "Сборка KedrLink из кода этой панели" prepare_kedrlink
 fi
 run_step "Установка Xray-core на узле" install_xray_node
-run_step "Создание ключей защищённого канала" prepare_reality_node
+if [ "$TRANSPORT_INJECTED" = "hysteria2" ]; then
+  run_step "Создание сертификата Hysteria 2 для UDP 443" prepare_hysteria_node
+else
+  run_step "Создание ключей защищённого канала" prepare_reality_node
+fi
 run_step "Регистрация узла в мастер-панели" register_node
-run_step "Создание конфигурации VLESS Reality" configure_xray_node
+run_step "Создание конфигурации Xray" configure_xray_node
 run_step "Проверка конфигурации и запуск Xray" verify_and_start_xray
 run_step "Настройка выбранного управляющего канала" install_kedrlink
 
