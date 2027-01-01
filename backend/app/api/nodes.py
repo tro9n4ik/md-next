@@ -677,19 +677,89 @@ _ssh_jobs = {}
 _ssh_tasks = set()
 
 
-class InstallTarget(BaseModel):
+class SshTarget(BaseModel):
+    username: str = Field(default="root", pattern=r"^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$")
     host: str
     port: int = Field(default=22, ge=1, le=65535)
-    name: str = Field(min_length=1, max_length=80)
     fingerprint: str = Field(pattern=r"^SHA256:[A-Za-z0-9+/]{43}$")
-    transport: Literal["xray", "hysteria2"] = "hysteria2"
     password: SecretStr = Field(min_length=1, max_length=512)
+
+
+class UpdateTarget(SshTarget):
+    components: list[Literal["xray", "warp", "speed", "control"]] = Field(default=["xray"], min_length=1, max_length=4)
+    check: bool = False
+
+
+class InstallTarget(SshTarget):
+    name: str = Field(min_length=1, max_length=80)
+    transport: Literal["xray", "hysteria2"] = "hysteria2"
+
+
+async def _watch_update(conn, script, job):
+    from app.services.node_ssh import install, record
+    record(job, "Проверяем версии" if job.get("check") else "Обновляем компоненты")
+    messages = {
+        0: "Проверка завершена" if job.get("check") else "Обработка завершена. Проверьте результаты по компонентам.",
+        26: "Часть операций не выполнена. Проверьте результаты по компонентам.",
+        20: "Установлена актуальная или более новая версия Xray.",
+        21: "Конфигурация VPS не соответствует выбранному узлу.",
+        22: "Не удалось получить или проверить выпуск Xray.",
+        23: "Новая версия несовместима с конфигурацией. Файлы не изменены.",
+        24: "Ошибка запуска. Прежняя версия восстановлена.",
+        25: "Не удалось подтвердить восстановление. Проверьте службы на VPS.",
+    }
+    try:
+        try:
+            code = await asyncio.to_thread(install, conn, script, job)
+        except Exception:
+            code = -1
+        job.update(success=code in (0, 20), stage=messages.get(code, "Проверьте журнал на VPS командой journalctl -u md-next-node-update"))
+        log_event("info" if job["success"] else "warning", "node", job["stage"], {"node_id": job["node_id"]})
+    finally:
+        record(job, job["stage"])
+        conn.close()
+        job["running"] = False
+
+
+@router.post("/{node_id}/ssh/update", dependencies=[Depends(require_admin)], status_code=202)
+async def update_node_ssh(node_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    from app.api.migration import public_host
+    from app.services import node_ssh
+    try:
+        data = UpdateTarget.model_validate(await request.json())
+    except ValueError:
+        raise HTTPException(422, "Проверьте данные SSH.") from None
+    node = await db.get(Node, node_id)
+    if not node or node.host != data.host or not node.secret:
+        raise HTTPException(409, "Проверьте выбранный узел и его адрес.")
+    host = public_host(node.host)
+    if any(v["running"] for v in _ssh_jobs.values()):
+        raise HTTPException(409, "Дождитесь окончания операции SSH.")
+    selected = [k for k in node_ssh.COMPONENTS if k in data.components]
+    script = node_ssh.update_script(node.secret, selected, data.check)
+    job = dict(host=host, name=node.name, node_id=node_id, running=True, stage="Проверка SSH",
+               check=data.check, components={k: {"state": "pending"} for k in selected})
+    _ssh_jobs.clear()
+    node_ssh.record(job, "Проверка SSH")
+    _ssh_jobs[host] = job
+    try:
+        conn = await asyncio.to_thread(node_ssh.connect, host, data.port, data.fingerprint, data.password, True, data.username)
+    except node_ssh.InstallError as exc:
+        _ssh_jobs.pop(host, None)
+        raise HTTPException(409, str(exc)) from None
+    except Exception:
+        _ssh_jobs.pop(host, None)
+        raise HTTPException(502, "Не удалось подключиться к узлу.") from None
+    task = asyncio.create_task(_watch_update(conn, script, job))
+    _ssh_tasks.add(task)
+    task.add_done_callback(_ssh_tasks.discard)
+    return job
 
 
 async def _watch_install(conn, script, job, invite_id):
     from app.db.database import AsyncSessionLocal
-    from app.services.node_ssh import install
-    job["stage"] = "Передача установщика"
+    from app.services.node_ssh import install, record
+    record(job, "Передача установщика")
     try:
         try:
             code = await asyncio.to_thread(install, conn, script, job)
@@ -708,6 +778,7 @@ async def _watch_install(conn, script, job, invite_id):
     except Exception:
         job["stage"] = "Проверьте состояние установки на VPS и регистрацию в панели."
     finally:
+        record(job, job["stage"])
         conn.close()
         job["running"] = False
 
@@ -739,12 +810,13 @@ async def install_node(request: Request, db: AsyncSession = Depends(get_db)):
         raise HTTPException(409, "Дождитесь окончания текущей установки.")
     job = dict(host=host, name=data.name.strip(), running=True, stage="Проверка SSH")
     _ssh_jobs.clear()
+    node_ssh.record(job, "Проверка SSH")
     _ssh_jobs[host] = job
     conn = None
     task = None
     invite = None
     try:
-        conn = await asyncio.to_thread(node_ssh.connect, host, data.port, data.fingerprint, data.password)
+        conn = await asyncio.to_thread(node_ssh.connect, host, data.port, data.fingerprint, data.password, False, data.username)
         invite = await _issue_invite(NodeInviteCreate(name=job["name"], ttl_hours=1, transport=data.transport), db, host)
         script = await join_node_script(invite.token, request, db)
         task = asyncio.create_task(_watch_install(conn, script.body, job, invite.id))

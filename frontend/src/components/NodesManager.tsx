@@ -131,19 +131,31 @@ function PublicNodes() {
   </div>;
 }
 
-type SshJob = {host:string; name:string; running:boolean; stage:string; success?:boolean; warning?:string};
+const componentLabels:Record<string,string> = {xray:'Xray',warp:'Cloudflare WARP',control:'Управление WARP',speed:'Замер скорости · iperf3'};
+const updateStates:Record<string,string> = {
+  checking:'Проверка версии',applying:'Установка',verifying:'Проверка службы',restoring:'Восстановление',
+  pending:'Ожидание', current:'Актуально', updated:'Обновлено', available:'Есть обновление',
+  absent:'Не установлен', blocked:'Нет безопасного пути обновления или пакет удерживается',
+  download:'Ошибка загрузки или проверки выпуска', incompatible:'Конфигурация несовместима',
+  error:'Ошибка проверки или обновления', index:'Недоступен каталог пакетов',
+  rollback:'Прежняя версия восстановлена', critical:'Проверьте восстановление на VPS',
+};
+type SshJob = {log?:{at:number;text:string}[];components?:Record<string,{state:string;old?:string;new?:string}>; node_id?:number; host:string; name:string; running:boolean; stage:string; success?:boolean; warning?:string};
 
-function SshInstall() {
+function SshInstall({node}:{node?:NodeData}) {
   const cache = useQueryClient();
-  const [host,setHost] = useState('');
+  const [host,setHost] = useState(node?.host || '');
   const [port,setPort] = useState('22');
-  const [name,setName] = useState('');
+  const [username,setUsername] = useState('root');
+  const [name,setName] = useState(node?.name || '');
   const [transport,setTransport] = useState('hysteria2');
   const [started,setStarted] = useState(false);
+  const [components,setComponents] = useState(Object.keys(componentLabels));
+  const confirm=useConfirm();
   const target = {host:host.trim(),port:Number(port)};
   const key = useQuery({
     queryKey:['node-ssh-key',target],
-    enabled:/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(target.host) && target.port > 0 && target.port <= 65535,
+    enabled:node ? !!host && Number(port)>0 && Number(port)<=65535 : /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(target.host) && target.port > 0 && target.port <= 65535,
     retry:false, refetchOnWindowFocus:false,
     queryFn:async ({signal})=>{
       const r=await apiFetch('/api/v1/migration/fingerprint',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(target),signal});
@@ -155,12 +167,18 @@ function SshInstall() {
     queryKey:['node-ssh-status'],
     queryFn:async ()=>{
       const r=await apiFetch('/api/v1/nodes/ssh/status',{cache:'no-store'});
-      if(!r.ok) throw new Error('Статус установки недоступен');
+      if(!r.ok) throw new Error('Статус задачи недоступен');
       return await r.json() as SshJob[];
     },
-    refetchInterval:q=>q.state.data?.[0]?.running ? 2500 : false,
+    refetchInterval:q=>q.state.data?.[0]?.running ? 1000 : false,
   });
-  const job=status.data?.[0];
+  const latest=status.data?.[0];
+  const job=latest?.running || latest?.node_id===node?.id ? latest : undefined;
+  const logRef=React.useRef<HTMLOListElement>(null);
+  useEffect(()=>{
+    const log=logRef.current;
+    if(log) log.scrollTop=log.scrollHeight;
+  },[job?.log?.length]);
   useEffect(()=>{
     if(job && !job.running) {
       void cache.invalidateQueries({queryKey:['nodes']});
@@ -168,41 +186,67 @@ function SshInstall() {
     }
   },[cache,job]);
   const start=useMutation({
-    mutationFn:async (form:HTMLFormElement)=>{
+    mutationFn:async ({form,check}:{form:HTMLFormElement;check:boolean})=>{
       const field=form.elements.namedItem('password') as HTMLInputElement;
-      const body=JSON.stringify({...target,name:name.trim(),transport,fingerprint:key.data,password:field.value});
+      const body=JSON.stringify({...target,username:username.trim(),name:name.trim(),transport,fingerprint:key.data,password:field.value,...(node?{components,check}:{})});
       field.value='';
-      const res=await apiFetch('/api/v1/nodes/ssh/install',{method:'POST',headers:{'Content-Type':'application/json'},body});
+      const res=await apiFetch(node ? `/api/v1/nodes/${node.id}/ssh/update` : '/api/v1/nodes/ssh/install',{method:'POST',headers:{'Content-Type':'application/json'},body});
       if(!res.ok){
         const detail=(await res.json().catch(()=>({}))).detail;
-        throw new Error(typeof detail==='string'?detail:'Не удалось запустить установку. Проверьте данные сервера.');
+        throw new Error(typeof detail==='string'?detail:'Не удалось запустить задачу. Проверьте данные сервера.');
       }
       return await res.json() as SshJob;
     },
-    onSuccess:data=>{cache.setQueryData(['node-ssh-status'],[data]);setStarted(true);},
+    onSuccess:data=>{cache.setQueryData(['node-ssh-status'],[data]);setStarted(!node);},
   });
   const input="mt-1 w-full rounded-lg border p-3";
   return <div className="space-y-4 text-sm">
     {status.isError && <p role="alert">{status.error.message}</p>}
     {job && <div role="status" className="rounded-xl border p-4"><strong>{job.name} · {job.host}</strong><p>{job.stage}</p>{job.warning && <p>{job.warning}</p>}
+      {job.components && <dl className="my-2">{Object.entries(job.components).map(([id,item])=><div key={id} className="border-t py-2">
+        <dt className="font-medium">{componentLabels[id]}</dt>
+        <dd>{item.old}{item.new && item.old!==item.new && ' → '+item.new} {updateStates[item.state]}</dd>
+      </div>)}</dl>}
+      {job.log && <div className="mt-3"><strong>Журнал выполнения</strong>
+        <ol ref={logRef} role="log" aria-label="Журнал выполнения" className="mt-2 max-h-56 overflow-y-auto rounded-lg bg-slate-950 p-3 font-mono text-xs text-slate-100">
+          {job.log.map((entry,i)=><li key={i} className="flex gap-2 py-1">
+            <time className="text-emerald-300" dateTime={new Date(entry.at).toISOString()}>{new Date(entry.at).toLocaleTimeString('ru-RU')}</time><span>{entry.text}</span>
+          </li>)}
+        </ol>
+      </div>}
       {job.running && <p>После запуска службы окно можно закрыть.</p>}
       {started && !job.running && <button className="ui-button ui-button-secondary" onClick={()=>setStarted(false)}>Добавить другой узел</button>}
     </div>}
-    {!job?.running && !started && <form className="space-y-4" onSubmit={e=>{e.preventDefault();start.mutate(e.currentTarget);}}>
+    {!job?.running && !started && <form className="space-y-4" onSubmit={async e=>{
+      e.preventDefault();
+      const form=e.currentTarget;
+      const check=(e.nativeEvent as SubmitEvent).submitter?.getAttribute('value')==='check';
+      if(node && !check && !await confirm({title:'Обновить узел '+node.name+'?',description:'Возможен перерыв связи. Обновятся выбранные компоненты. Если узел активен, заранее выберите резервный маршрут.',confirmText:'Обновить'}))return;
+      start.mutate({form,check});
+    }}>
+      {node ? <fieldset className="space-y-2"><legend className="font-semibold">Компоненты · {node.host}</legend>
+        {Object.entries(componentLabels).map(([id,label])=><label key={id} className="flex items-center gap-2">
+          <input type="checkbox" checked={components.includes(id)} onChange={e=>setComponents(e.target.checked?[...components,id]:components.filter(k=>k!==id))}/>{label}
+        </label>)}
+        <p>Обновляются только установленные компоненты. Проверка обновит каталог APT без установки пакетов. Пароль потребуется для каждого запуска.</p>
+      </fieldset> : <>
       <p>Нужен чистый VPS с Ubuntu или Debian. Панель установит Xray и зарегистрирует узел. При автоматическом выборе маршрута он может принять трафик.</p>
       <label className="block">Название узла<input className={input} required maxLength={80} value={name} onChange={e=>setName(e.target.value)}/></label>
-      <label className="block">IPv4 сервера<input className={input} required value={host} onChange={e=>setHost(e.target.value.trim())}/></label>
-      <label className="block">Пароль root<input className={input} type="password" required name="password" autoComplete="new-password" maxLength={512}/></label>
+      <label className="block">IPv4 сервера<input className={input} required value={host} onChange={e=>setHost(e.target.value.trim())}/></label></>}
+      <label className="block">Пользователь SSH<input className={input} value={username} required maxLength={64} autoComplete="username" onChange={e=>setUsername(e.target.value)}/></label>
+      {username.trim()!=='root' && <p>Нужен sudo без терминала. Подойдёт тот же пароль, что и для SSH, или sudo без пароля.</p>}
+      <label className="block">Пароль SSH<input className={input} type="password" required name="password" autoComplete="new-password" maxLength={512}/></label>
       <details><summary>Параметры подключения</summary>
         <label className="block">Порт SSH<input type="number" min={1} max={65535} className={input} value={port} onChange={e=>setPort(e.target.value)} required/></label>
-        <label className="block">Транспорт<select className={input} value={transport} onChange={e=>setTransport(e.target.value)}><option value="hysteria2">Hysteria 2 · UDP 443</option><option value="xray">VLESS Reality · TCP 443</option></select></label>
+        {!node && <label className="block">Транспорт<select className={input} value={transport} onChange={e=>setTransport(e.target.value)}><option value="hysteria2">Hysteria 2 · UDP 443</option><option value="xray">VLESS Reality · TCP 443</option></select></label>}
       </details>
-      <p>Откройте {transport==='hysteria2'?'UDP':'TCP'} 443 у провайдера.</p>
+      {!node && <p>Откройте {transport==='hysteria2'?'UDP':'TCP'} 443 у провайдера.</p>}
       {key.isFetching && <p>Получаем ключ SSH…</p>}
       {key.isError && <button type="button" onClick={()=>void key.refetch()}>{key.error.message} Повторить</button>}
       {key.data && <div className="space-y-2"><code className="block break-all">{key.data}</code><label><input key={target.host+port+key.data} required type="checkbox"/> Я сверил отпечаток SSH с консолью VPS или данными провайдера</label></div>}
       {start.isError && <p role="alert">{start.error.message}</p>}
-      <button className="ui-button ui-button-primary w-full" disabled={!key.data || key.isFetching || key.isError || start.isPending || !name.trim()}>{start.isPending?'Подключаемся…':'Установить узел'}</button>
+      {node && <button type="submit" value="check" className="ui-button ui-button-secondary w-full" disabled={!components.length || !key.data || key.isFetching || key.isError || start.isPending}>Проверить версии</button>}
+      <button type="submit" value="apply" className="ui-button ui-button-primary w-full" disabled={!components.length || !key.data || key.isFetching || key.isError || start.isPending || !name.trim() || !username.trim()}>{start.isPending?'Подключаемся…':node?'Обновить выбранное':'Установить узел'}</button>
     </form>}
   </div>;
 }
@@ -308,6 +352,7 @@ const AdminNodesManager: React.FC = () => {
   const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState('');
+  const [updateId,setUpdateId] = useState<number>();
   const [sshMode,setSshMode] = useState(true);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [transport, setTransport] = useState<'xray' | 'hysteria2'>('xray');
@@ -689,12 +734,13 @@ const AdminNodesManager: React.FC = () => {
             {!selected && <button type="button" className="panel-action" onClick={()=>activeNodeMutation.mutate(node.id)}
               disabled={!node.is_enabled || node.status!=='healthy' || activeNodeMutation.isPending || !!routeNotice || !!nodesNotice || !route}
               aria-label={`Сделать активной: ${node.name}`}><SelectNode size={16}/>Выбрать</button>}
-            <button className="ui-button ui-button-secondary" onClick={()=>setConfigId(node.id)}><NodeSettings size={16}/>Настроить</button>
+            <button className="ui-button ui-button-secondary" onClick={()=>{setUpdateId(undefined);setConfigId(node.id);}}><NodeSettings size={16}/>Настроить</button>
           </footer>
           {configId===node.id && <Drawer title={node.name} onClose={()=>setConfigId(undefined)}>
             <dl><div className="panel-pair"><dt>Порт</dt><dd>{node.port}</dd></div>
           <div className="panel-pair"><dt>WARP</dt><dd>{info?.warp ? info.warp.ok ? 'Работает' : 'Ошибка проверки' : 'Нет проверки'}</dd></div>
             </dl>
+            {node.host && <details className="my-4 rounded-xl border p-4" onToggle={e=>setUpdateId(e.currentTarget.open?node.id:undefined)}><summary className="cursor-pointer font-semibold">Обновить узел</summary>{updateId===node.id && <SshInstall key={node.id} node={node}/>}</details>}
             {node.is_enabled && node.transport !== 'mdnt' && ['vless','hysteria','awg-vless'].includes(node.protocol || '') && <NodeChannel key={node.id} node={node}/>}
         <div className="mt-2 flex items-center gap-2">{node.hosting_url && !hostingLink && <span className="text-xs text-neutral-600">{node.hosting_url}</span>}{hostingLink && <a href={hostingLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-emerald-700 hover:underline"><ExternalLink size={12} />Хостер</a>}<button type="button" aria-label={`Изменить хостера: ${node.name}`} className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:underline" onClick={() => { hostingMutation.reset(); setConfigId(undefined); setHostingNode(node); setHostingDraft(node.hosting_url || ''); }}><Pencil size={12} />{node.hosting_url ? 'Изменить' : 'Указать хостера'}</button></div>
         <div className="node-controls"><span className="mr-1 text-xs text-neutral-500"><span className="sr-only">Приоритет </span>#{node.priority + 1}</span>
