@@ -58,8 +58,40 @@ def _with_node_uplink(outbound: dict, port=UPLINK_FROM_ENV) -> dict:
     return outbound
 
 
+def awg_peer(node_id: int) -> str:
+    from ipaddress import IPv4Address
+    if not 1 <= node_id <= 16383:
+        raise ValueError("Номер узла вне диапазона адресов AWG")
+    return str(IPv4Address("10.243.0.0") + 4 * node_id + 2)
+
+
 def node_outbound(node: dict, *, uplink_port=UPLINK_FROM_ENV) -> dict:
     tag = f"node-{node['id']}"
+    if node.get("protocol") == "awg-vless":
+        if resolve_uplink_port(uplink_port) is not None:
+            raise ValueError("Для AWG нужен прямой маршрут")
+        peer = awg_peer(int(node["id"]))
+        # Действующий сервер Reality принимает VLESS и на адресе туннеля.
+        outbound = node_outbound(dict(node, protocol="vless", host=peer), uplink_port=None)
+        outbound["streamSettings"]["sockopt"] = {"interface": f"mdlink{int(node['id'])}"}
+        return outbound
+    if node.get("protocol") == "hysteria":
+        from ipaddress import IPv4Address
+        host = str(IPv4Address(node["host"]))
+        pin = node.get("public_key") or ""
+        if not re.fullmatch("[0-9a-f]{64}", pin) or not node.get("secret"):
+            raise ValueError("Не задан отпечаток или пароль Hysteria 2")
+        if resolve_uplink_port(uplink_port) is not None:
+            raise ValueError("Hysteria 2 требует прямого UDP-канала без промежуточного WARP")
+        return {
+            "tag": tag, "protocol": "hysteria",
+            "settings": {"version": 2, "address": host, "port": int(node["port"])},
+            "streamSettings": {
+                "network": "hysteria", "security": "tls",
+                "tlsSettings": {"serverName": host, "pinnedPeerCertSha256": pin},
+                "hysteriaSettings": {"version": 2, "auth": node["secret"]},
+            },
+        }
     if node.get("protocol") == "vless":
         key = node.get("public_key")
         if not key:

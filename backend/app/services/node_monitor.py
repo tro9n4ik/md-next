@@ -62,11 +62,11 @@ async def needs_preflight(db):
     return bool(options.get('preflight') or options.get('smart') or options.get('schedule'))
 
 
-async def egress(db, node):
+async def egress(db, node, *, fresh=False):
     from app.services.watchdog import watchdog
     from app.services.warp_node import test_node_proxy
     async with probe_slots:
-        if probe_enabled():
+        if not fresh and probe_enabled():
             return await watchdog._probe_node_egress(node)
 
         async def check(port, *, timeout):

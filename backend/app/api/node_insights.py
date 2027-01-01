@@ -148,8 +148,12 @@ async def check(node_id:int,db=Depends(get_db)):
             raise HTTPException(409,'Узел удалён или выключен')
         service = WatchdogService()
         service._uplink_port = await get_uplink_port(db)
-        connected, latency = await service._check_node_ping(node.host,node.port)
-        result = await egress(db,node) if connected else None
+        if node.protocol in ("hysteria", "awg-vless"):
+            result = await egress(db, node)
+            connected, latency = result or (False, 0)
+        else:
+            connected, latency = await service._check_node_ping(node.host,node.port)
+            result = await egress(db,node) if connected else None
         warp = await warp_check(db,node) if connected else None
         return dict(node_id=node.id,connected=connected,latency=latency,egress=result,warp=warp,
                     loss=await packet_loss(node.host),at=int(time.time()))

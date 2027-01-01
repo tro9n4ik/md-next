@@ -8,7 +8,7 @@ from typing import Optional, Tuple
 
 import httpx
 from python_socks.async_.asyncio import Proxy
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, String
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.database import AsyncSessionLocal
@@ -120,8 +120,13 @@ class WatchdogService:
         for node in nodes:
             if not node.is_enabled:
                 continue
-            connected, ping_ms = await self._check_node_ping(node.host, node.port)
-            probe = await self._probe_node_egress(node) if connected else None
+            if getattr(node, "protocol", None) in ("hysteria", "awg-vless"):
+                from app.services.node_monitor import egress
+                probe = await egress(session, node)
+                connected, ping_ms = probe or (False, 0)
+            else:
+                connected, ping_ms = await self._check_node_ping(node.host, node.port)
+                probe = await self._probe_node_egress(node) if connected else None
             country = SimpleNamespace(id=node.id, host=node.host, country_code=node.country_code)
             if connected and (probe is None or probe[0]) and ping_ms <= settings["ping_threshold_ms"]:
                 await self._update_country(country)
@@ -144,11 +149,10 @@ class WatchdogService:
             connected, ping_ms, probe, country_code = measurements[node.id]
             node.ping_ms = ping_ms
             egress_ok = probe[0] if probe is not None else True
-            # Диагностика не подменяет задержку: порог ping_threshold_ms отвечает только
-            # за доступность порта, а работоспособность выхода определяется отдельно.
+            # Для UDP измеряется весь запрос через туннель, для TCP — подключение к порту.
             bad = not (connected and egress_ok) or ping_ms > settings["ping_threshold_ms"]
             session.add(NodeSample(node_id=node.id,ts=now,healthy=not bad,ping_ms=ping_ms,
-                reason='port' if not connected else 'egress' if not egress_ok else 'latency' if bad else 'vpn_ok' if probe is not None else 'ok'))
+                reason='egress' if not egress_ok else 'port' if not connected else 'latency' if bad else 'vpn_ok' if probe is not None else 'ok'))
             if bad:
                 self.consecutive_failures[node.id] = self.consecutive_failures.get(node.id, 0) + 1
                 self.consecutive_successes[node.id] = 0
@@ -163,7 +167,7 @@ class WatchdogService:
                         if not outage:
                             session.add(Setting(key=f'notify.node.{node.id}',value=now.isoformat()))
                             try:
-                                cause = 'port' if not connected else 'egress' if not egress_ok else 'latency'
+                                cause = 'egress' if not egress_ok else 'port' if not connected else 'latency'
                                 await notify_admin(get_bot(), node_down(node, reason=cause, ping_ms=ping_ms,
                                     threshold=settings['ping_threshold_ms'], checks=settings['failure_count'], now=now),
                                     notification_type="node_down", session=session, event_key=f"node.{node.id}")
@@ -247,6 +251,17 @@ class WatchdogService:
         settings = await get_failover_settings(session)
         await self._update_all_nodes_ping(session, settings)
         await session.commit()
+        from app.services.node_channel import switch
+        failed = (await session.execute(select(Node.id).join(
+            Setting, Setting.key == "ops.channels." + Node.id.cast(String)
+        ).where(Node.status == "unhealthy", Node.is_enabled.is_(True)))).scalars().all()
+        for node_id in failed:
+            try:
+                if await switch(session, node_id, None, recovery=True):
+                    self.consecutive_failures[node_id] = 0
+            except Exception:
+                await session.rollback()
+                logger.warning("Не удалось переключить резервный канал узла %s", node_id)
         selected = await get_selected_node(session)
         manual_direct = await is_manual_direct_route(session)
 
