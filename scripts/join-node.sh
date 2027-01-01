@@ -74,23 +74,38 @@ run_step() {
 }
 
 install_xray_node() {
-  local installer
-  installer=$(mktemp) || return 1
-  if ! curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 \
-    https://raw.githubusercontent.com/XTLS/Xray-install/e741a4f56d368afbb9e5be3361b40c4552d3710d/install-release.sh -o "$installer"; then
-    rm -f -- "$installer"
-    echo 'Не удалось скачать официальный установщик Xray.'
-    return 1
-  fi
-  if ! printf '%s  %s\n' '7f70c95f6b418da8b4f4883343d602964915e28748993870fd554383afdbe555' "$installer" | sha256sum -c -; then
-    rm -f -- "$installer"
-    echo 'Контрольная сумма установщика Xray не совпала.'
-    return 1
-  fi
-  local result=0
-  bash "$installer" install || result=$?
-  rm -f -- "$installer"
-  return "$result"
+  (
+    work=$(mktemp -d) || exit 1
+    trap 'rm -f -- "$work/install" "$work/archive"; rmdir "$work"' EXIT
+    case "$(uname -m)" in
+      x86_64) arch=64; digest=0bbcb82064445b3bac014f36769a5edb0450572648663980b37348c4ecd2b6dd ;;
+      aarch64) arch=arm64-v8a; digest=4ec39fc76592cc756f213157852600e2b973721367f84cae63015ddffa8b3b03 ;;
+      *) arch='' ;;
+    esac
+    get_file() {
+      local dest="$1" url="$2" hash="$3" attempt
+      if [[ -n ${MD_XRAY_DIR:-} && -f "$MD_XRAY_DIR/$dest" ]]; then
+        cp "$MD_XRAY_DIR/$dest" "$work/$dest" || return 1
+      else
+        for attempt in 1 2 3; do
+          echo "Загрузка Xray · попытка $attempt" >&3
+          if curl -q -fsSL --proto '=https' --connect-timeout 8 --max-time 90 --speed-time 12 --speed-limit 1024 "$url" -o "$work/$dest"; then break; fi
+          echo "Ошибка загрузки Xray" >&3
+          [[ $attempt != 3 ]] || return 1
+          sleep 2
+        done
+      fi
+      printf '%s  %s\n' "$hash" "$work/$dest" | sha256sum -c - || { echo "Ошибка контрольной суммы Xray" >&3; return 1; }
+    }
+    get_file install https://raw.githubusercontent.com/XTLS/Xray-install/e741a4f56d368afbb9e5be3361b40c4552d3710d/install-release.sh 7f70c95f6b418da8b4f4883343d602964915e28748993870fd554383afdbe555 || exit 1
+    if [[ -n "$arch" ]]; then
+      get_file archive "https://github.com/XTLS/Xray-core/releases/download/v26.12.31/Xray-linux-$arch.zip" "$digest" || exit 1
+      echo "Архив Xray проверен" >&3
+      bash "$work/install" install --local "$work/archive"
+    else
+      timeout 300 bash "$work/install" install
+    fi
+  )
 }
 
 prepare_node_dependencies() {
@@ -475,7 +490,7 @@ run_step "Подготовка системных зависимостей" prep
 if [ "$TRANSPORT_INJECTED" = "mdnt" ]; then
   run_step "Сборка KedrLink из кода этой панели" prepare_kedrlink
 fi
-run_step "Установка Xray-core на узле" install_xray_node
+run_step "Установка Xray-core на узле" install_xray_node 3>&1
 if [ "$TRANSPORT_INJECTED" = "hysteria2" ]; then
   run_step "Создание сертификата Hysteria 2 для UDP 443" prepare_hysteria_node
 else
