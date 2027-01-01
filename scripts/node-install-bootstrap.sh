@@ -18,7 +18,7 @@ unit=md-next-node-install.service
 state=$(systemctl show "$unit" --property=SubState --value 2>/dev/null || true)
 case "$state" in running|start*|stop*) echo 'Установка уже выполняется. Журнал: journalctl -u md-next-node-install -f' >&2; exit 1;; esac
 job=$(mktemp -d "$root/job.XXXXXXXX")
-trap 'rm -f -- "$job/install.sh"; rmdir -- "$job" 2>/dev/null || true' EXIT
+trap 'rm -f -- "$job/install.sh" "$job/install" "$job/archive"; rmdir -- "$job" 2>/dev/null || true' EXIT
 base64 -d >"$job/install.sh" <<'MDNEXT_PAYLOAD'
 __INSTALLER_BASE64__
 MDNEXT_PAYLOAD
@@ -26,6 +26,13 @@ printf '%s  %s\n' '__INSTALLER_SHA256__' "$job/install.sh" | sha256sum -c - >/de
     echo 'Файл установщика повреждён. Повторите загрузку.' >&2
     exit 1
 }
+if [[ -n ${MD_XRAY_STAGE:-} ]]; then
+    [[ "$MD_XRAY_STAGE" =~ ^/var/tmp/mdnext-xray\.[a-zA-Z0-9]{8}$ && ! -L "$MD_XRAY_STAGE" ]] || exit 1
+    [[ "$(stat -c %u "$MD_XRAY_STAGE")" = 0 ]] || exit 1
+    mv "$MD_XRAY_STAGE/install" "$job/install"
+    mv "$MD_XRAY_STAGE/archive" "$job/archive"
+    rmdir "$MD_XRAY_STAGE"
+fi
 # Токен находится только в закрытом файле, а не в аргументах процессов/unit.
 systemctl stop "$unit" 2>/dev/null || true
 systemctl reset-failed "$unit" 2>/dev/null || true
@@ -33,10 +40,11 @@ trap '' HUP INT
 systemd-run --unit=md-next-node-install --description='Установка ноды MD-Next' \
     --property=Type=exec --property=RemainAfterExit=yes --property=RuntimeMaxSec=1800 \
     --property=TimeoutStopSec=15 --property=KillMode=control-group --property=UMask=0077 \
-    --property="ExecStopPost=/bin/rm -f $job/install.sh" \
+    --property="ExecStopPost=/bin/rm -f $job/install.sh $job/install $job/archive" \
+    --setenv="MD_XRAY_DIR=$job" \
     --setenv="MD_NEXT_NODE_LOG_FILE=$root/details.log" \
     --setenv="MD_NEXT_NODE_WARP=${MD_NEXT_NODE_WARP:-1}" \
-    /bin/bash -c '/bin/bash "$1"; code=$?; /bin/rm -f -- "$1"; exit "$code"' md-next-node-install "$job/install.sh" </dev/null
+    /bin/bash -c '/bin/bash "$1"; code=$?; /bin/rm -f -- "$1" "$MD_XRAY_DIR/archive" "$MD_XRAY_DIR/install"; exit "$code"' md-next-node-install "$job/install.sh" </dev/null
 trap - EXIT HUP INT
 exec 9>&-
 echo 'Установка запущена отдельной службой. Можно закрыть SSH.'

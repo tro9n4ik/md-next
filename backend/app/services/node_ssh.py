@@ -6,6 +6,9 @@ import json
 import re
 import socket
 import shlex
+import subprocess
+import tempfile
+from pathlib import Path
 import time
 
 import paramiko
@@ -99,6 +102,8 @@ STATES = ('available', 'current', 'updated', 'absent', 'blocked', 'error', 'inde
 
 
 STEPS = (
+    "Загрузка Xray · попытка 1", "Загрузка Xray · попытка 2", "Загрузка Xray · попытка 3",
+    "Ошибка загрузки Xray", "Ошибка контрольной суммы Xray", "Архив Xray проверен",
     "Установка запущена отдельной службой", "Подготовка системных зависимостей",
     "Установка Xray-core на узле", "Создание сертификата Hysteria 2 для UDP 443",
     "Создание ключей защищённого канала", "Регистрация узла в мастер-панели",
@@ -150,6 +155,54 @@ def progress(job, line):
         return
 
 
+def send_xray(conn, ch, job):
+    with conn.open_session(timeout=8) as probe:
+        probe.settimeout(8)
+        probe.exec_command("uname -m")
+        arch = {b'x86_64': '64', b'aarch64': 'arm64-v8a'}.get(probe.recv(64).strip())
+    if not arch:
+        return
+    urls = {
+        'install': 'https://raw.githubusercontent.com/XTLS/Xray-install/e741a4f56d368afbb9e5be3361b40c4552d3710d/install-release.sh',
+        'archive': f'https://github.com/XTLS/Xray-core/releases/download/v26.12.31/Xray-linux-{arch}.zip',
+    }
+    source = (Path(__file__).resolve().parents[3] / 'scripts/join-node.sh').read_text(encoding='utf-8')
+    digests = {key: re.search(pattern, source)[1] for key, pattern in (
+        ('install', r'install-release.sh ([a-f0-9]{64})'),
+        ('archive', rf'arch={arch}; digest=([a-f0-9]{{64}})'))}
+    record(job, 'Загружаем Xray через панель')
+    with tempfile.TemporaryDirectory() as folder:
+        for name, url in urls.items():
+            dest = Path(folder) / name
+            result = subprocess.run(['curl', '-q', '-fsSL', '--proto', '=https', '--connect-timeout', '8',
+                                     '--max-time', '90', '--speed-time', '12', '--speed-limit', '1024',
+                                     '--retry', '2', '--retry-all-errors', '--retry-delay', '2',
+                                     '--max-filesize', '100000000', '-o', str(dest), url], capture_output=True)
+            if result.returncode:
+                record(job, 'Панель не смогла скачать Xray. Пробуем с узла')
+                return
+            if hashlib.sha256(dest.read_bytes()).hexdigest() != digests[name]:
+                record(job, 'Ошибка контрольной суммы Xray')
+                raise InstallError('Ошибка контрольной суммы Xray')
+        ch.sendall(b"""set -eu
+umask 077
+MD_XRAY_STAGE=$(mktemp -d /var/tmp/mdnext-xray.XXXXXXXX)
+trap 'rm -f -- "$MD_XRAY_STAGE/install" "$MD_XRAY_STAGE/archive"; rmdir "$MD_XRAY_STAGE" 2>/dev/null || true' EXIT
+""")
+        for name in urls:
+            ch.sendall(b'base64 -d > "$MD_XRAY_STAGE/' + name.encode() + b'" <<\'XRAY_DATA\'\n')
+            size = (Path(folder) / name).stat().st_size
+            with (Path(folder) / name).open('rb') as stream:
+                last = -1
+                while chunk := stream.read(49152):
+                    ch.sendall(base64.b64encode(chunk) + b'\n')
+                    percent = stream.tell() * 10 // size
+                    if name == 'archive' and percent != last:
+                        record(job, f'Передаём Xray по SSH · {percent * 10}%')
+                        last = percent
+            ch.sendall(b'XRAY_DATA\n')
+
+
 def install(conn, script, job):
     prepared = getattr(conn, "prepared_shell", None)
     with conn, (prepared or conn.open_session(timeout=10)) as ch:
@@ -157,6 +210,8 @@ def install(conn, script, job):
         if not prepared:
             ch.set_combine_stderr(True)
             ch.exec_command("bash -s")
+        if b"MD_XRAY_STAGE" in script and "components" not in job:
+            send_xray(conn, ch, job)
         ch.sendall(script)
         ch.shutdown_write()
         end = time.monotonic() + 1860
