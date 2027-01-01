@@ -29,6 +29,7 @@ printf '%s  %s\n' '__INSTALLER_SHA256__' "$job/install.sh" | sha256sum -c - >/de
 # Токен находится только в закрытом файле, а не в аргументах процессов/unit.
 systemctl stop "$unit" 2>/dev/null || true
 systemctl reset-failed "$unit" 2>/dev/null || true
+trap '' HUP INT
 systemd-run --unit=md-next-node-install --description='Установка ноды MD-Next' \
     --property=Type=exec --property=RemainAfterExit=yes --property=RuntimeMaxSec=1800 \
     --property=TimeoutStopSec=15 --property=KillMode=control-group --property=UMask=0077 \
@@ -36,9 +37,34 @@ systemd-run --unit=md-next-node-install --description='Установка нод
     --setenv="MD_NEXT_NODE_LOG_FILE=$root/details.log" \
     --setenv="MD_NEXT_NODE_WARP=${MD_NEXT_NODE_WARP:-1}" \
     /bin/bash -c '/bin/bash "$1"; code=$?; /bin/rm -f -- "$1"; exit "$code"' md-next-node-install "$job/install.sh" </dev/null
-trap - EXIT
+trap - EXIT HUP INT
+exec 9>&-
 echo 'Установка запущена отдельной службой. Можно закрыть SSH.'
 echo 'Ход установки: journalctl -u md-next-node-install -f'
 echo 'Результат: systemctl status md-next-node-install --no-pager'
 echo "Подробный журнал: $root/details.log"
 echo 'Обрыв SSH не останавливает задание; перезагрузка сервера остановит его.'
+
+# Читаем только текущий запуск. Закрытие консоли не управляет службой.
+invocation=$(systemctl show "$unit" -p InvocationID --value) || exit 1
+[[ "$invocation" =~ ^[0-9a-f]{32}$ ]] || exit 0
+cursor="$job/cursor"
+trap 'rm -f -- "$cursor"' EXIT
+trap 'exit 130' INT
+echo 'Журнал установки · Ctrl+C завершает только просмотр.'
+while :; do
+    state=$(systemctl show "$unit" -p SubState --value)
+    journalctl --no-pager -q -o cat --cursor-file="$cursor" "_SYSTEMD_INVOCATION_ID=$invocation" || {
+        echo 'Не удалось прочитать журнал. Проверьте состояние службы.' >&2
+        exit 1
+    }
+    case "$state" in
+        exited) echo 'Установка завершена.'; exit 0 ;;
+        running|start*|stop*) sleep 1 ;;
+        *) echo "Установка прервана ($state). Проверьте журнал." >&2; exit 1 ;;
+    esac
+    [ "$(systemctl show "$unit" -p InvocationID --value)" = "$invocation" ] || {
+        echo 'Запуск сменился. Проверьте состояние службы.' >&2
+        exit 1
+    }
+done

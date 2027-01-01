@@ -253,8 +253,8 @@ html[data-theme] .app-main .page-heading p, html[data-theme] .app-main .settings
 .dashboard-page .history-plot strong { color:var(--ink); }
 .dashboard-page .dashboard-event-list { padding:0 21px 21px; }
 .overview-event { border-top:1px solid var(--line); font-size:13px; }
-.overview-event summary { display:grid; grid-template-columns:52px 8px 1fr 130px 16px; align-items:center; gap:14px; min-height:48px; color:var(--muted); cursor:pointer; }
-.overview-event summary::-webkit-details-marker { display:none; }
+.overview-event > summary { display:grid; grid-template-columns:52px 8px 1fr 130px 16px; align-items:center; gap:14px; min-height:48px; color:var(--muted); cursor:pointer; }
+.overview-event > summary::-webkit-details-marker { display:none; }
 .overview-event b { color:var(--ink); overflow-wrap:anywhere; font-size:14px; font-weight:600; }
 .overview-event i { width:8px; height:8px; border-radius:50%; background:#10bc91; }
 .overview-event .event-warning { background:#e4a338; }
@@ -267,8 +267,8 @@ html[data-theme] .app-main .page-heading p, html[data-theme] .app-main .settings
   .app-main .dashboard-metrics { margin-bottom:18px; }
 }
 @media(max-width:700px){
-  .overview-event summary { grid-template-columns:40px 8px 1fr 16px; gap:8px; padding:10px 0; }
-  .overview-event summary span { grid-area:2/3; }
+  .overview-event > summary { grid-template-columns:40px 8px 1fr 16px; gap:8px; padding:10px 0; }
+  .overview-event > summary span { grid-area:2/3; }
   .overview-event p { padding-left:0; }
   .dashboard-metrics .overview-metric > svg { display:none; }
   .dashboard-page .history-plot { padding:14px; }
